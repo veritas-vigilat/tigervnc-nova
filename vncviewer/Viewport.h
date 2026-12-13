@@ -139,6 +139,10 @@ private:
   Fl_RGB_Image *cursor;
   core::Point cursorHotspot;
   bool cursorIsBlank;
+
+  // The scale the cursor image was made for: the widget and the
+  // framebuffer size, or both zero when it was made unscaled
+  core::Point cursorVpSize, cursorFbSize;
 };
 
 #endif

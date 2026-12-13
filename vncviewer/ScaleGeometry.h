@@ -19,6 +19,8 @@
 #ifndef __SCALEGEOMETRY_H__
 #define __SCALEGEOMETRY_H__
 
+#include <stdint.h>
+
 #include <core/Rect.h>
 
 // Coordinate maths for showing a framebuffer of one size (fb) inside a
@@ -54,6 +56,18 @@ namespace scaling {
                         const core::Point& vp,
                         const core::Point& fb,
                         int margin);
+
+  // Resamples the image src (srcW x srcH) to dst (dstW x dstH). Both
+  // are 4 bytes per pixel in the order R, G, B, A, without padding
+  // between rows, and with straight (not premultiplied) alpha. Each
+  // axis is area averaged when it shrinks and linearly interpolated
+  // when it grows. Colours are weighted by their alpha, so transparent
+  // pixels never tint their neighbours, and a result pixel with alpha
+  // 0 gets colour 0. Equal sizes give an exact copy. Does nothing if
+  // any size is <= 0. Integer maths only, without overflow for sizes
+  // up to 1024.
+  void scaleRGBA(const uint8_t* src, int srcW, int srcH,
+                 uint8_t* dst, int dstW, int dstH);
 
 }
 

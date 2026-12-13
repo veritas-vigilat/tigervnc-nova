@@ -94,6 +94,9 @@ static const int FAKE_DEL_KEY_CODE = 0x10003;
 // Used for fake key presses for lock key sync
 static const int FAKE_KEY_CODE = 0xffff;
 
+// Largest side of a cursor image that has been scaled with the picture
+static const int maxScaledCursorSize = 256;
+
 Viewport::Viewport(int w, int h, CConn* cc_)
   : Fl_Widget(0, 0, w, h), cc(cc_), frameBuffer(nullptr),
     lastPointerPos(0, 0), lastButtonMask(0),
@@ -228,6 +231,15 @@ void Viewport::setCursor()
     delete cursor;
   }
 
+  // Remember what scale this image is for, see resize()
+  cursorVpSize = {0, 0};
+  cursorFbSize = {0, 0};
+  if (isScaled() && (w() > 0) && (h() > 0) &&
+      (frameBuffer->width() > 0) && (frameBuffer->height() > 0)) {
+    cursorVpSize = {w(), h()};
+    cursorFbSize = {frameBuffer->width(), frameBuffer->height()};
+  }
+
   width = cc->server.cursor().width();
   height = cc->server.cursor().height();
   hotspot = cc->server.cursor().hotspot();
@@ -253,6 +265,54 @@ void Viewport::setCursor()
       memset(buffer, 0, 4);
       cursor = new Fl_RGB_Image(buffer, 1, 1, 4);
       cursorHotspot.x = cursorHotspot.y = 0;
+    } else if (cursorVpSize.x != 0) {
+      // The cursor has to follow the scale of the picture
+      int64_t scaledWidth, scaledHeight;
+      int64_t hotX, hotY;
+
+      scaledWidth = ((int64_t)width * cursorVpSize.x +
+                     cursorFbSize.x / 2) / cursorFbSize.x;
+      scaledHeight = ((int64_t)height * cursorVpSize.y +
+                      cursorFbSize.y / 2) / cursorFbSize.y;
+
+      // Systems have limits on cursor sizes, so keep a much enlarged
+      // cursor sane, without changing its shape
+      if ((scaledWidth > maxScaledCursorSize) &&
+          (scaledWidth >= scaledHeight)) {
+        scaledHeight = (scaledHeight * maxScaledCursorSize +
+                        scaledWidth / 2) / scaledWidth;
+        scaledWidth = maxScaledCursorSize;
+      } else if (scaledHeight > maxScaledCursorSize) {
+        scaledWidth = (scaledWidth * maxScaledCursorSize +
+                       scaledHeight / 2) / scaledHeight;
+        scaledHeight = maxScaledCursorSize;
+      }
+
+      if (scaledWidth < 1)
+        scaledWidth = 1;
+      if (scaledHeight < 1)
+        scaledHeight = 1;
+
+      // The pixel that shows the (centre of the) hotspot pixel
+      hotX = ((2 * (int64_t)hotspot.x + 1) * scaledWidth) / (2 * width);
+      hotY = ((2 * (int64_t)hotspot.y + 1) * scaledHeight) / (2 * height);
+
+      if ((hotspot.x < 0) || (hotX < 0))
+        hotX = 0;
+      if (hotX > scaledWidth - 1)
+        hotX = scaledWidth - 1;
+      if ((hotspot.y < 0) || (hotY < 0))
+        hotY = 0;
+      if (hotY > scaledHeight - 1)
+        hotY = scaledHeight - 1;
+
+      uint8_t *buffer = new uint8_t[scaledWidth * scaledHeight * 4];
+      scaling::scaleRGBA(data, width, height,
+                         buffer, (int)scaledWidth, (int)scaledHeight);
+      cursor = new Fl_RGB_Image(buffer, (int)scaledWidth,
+                                (int)scaledHeight, 4);
+      cursorHotspot.x = (int)hotX;
+      cursorHotspot.y = (int)hotY;
     } else {
       uint8_t *buffer = new uint8_t[width * height * 4];
       memcpy(buffer, data, width * height * 4);
@@ -434,9 +494,23 @@ void Viewport::draw()
 
 void Viewport::resize(int x, int y, int w, int h)
 {
+  core::Point vpSize, fbSize;
+
   // The size of the widget is independent of the size of the
   // framebuffer, see setFramebufferSize()
   Fl_Widget::resize(x, y, w, h);
+
+  // The cursor image is scaled like the picture, so it needs to be
+  // redone when that scale changes. Changes to the framebuffer size
+  // are also caught here, as the window always sizes us after those.
+  if (isScaled() && (w > 0) && (h > 0) &&
+      (frameBuffer->width() > 0) && (frameBuffer->height() > 0)) {
+    vpSize = {w, h};
+    fbSize = {frameBuffer->width(), frameBuffer->height()};
+  }
+
+  if ((vpSize != cursorVpSize) || (fbSize != cursorFbSize))
+    setCursor();
 }
 
 

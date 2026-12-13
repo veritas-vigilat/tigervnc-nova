@@ -21,6 +21,9 @@
 #endif
 
 #include <stdint.h>
+#include <string.h>
+
+#include <vector>
 
 #include "ScaleGeometry.h"
 
@@ -67,6 +70,90 @@ namespace {
     int64_t den = 2 * static_cast<int64_t>(srcSize);
     int64_t mapped = clamp64(num / den, 0, static_cast<int64_t>(dstSize) - 1);
     return static_cast<int>(mapped);
+  }
+
+  // Which source pixels each destination pixel along one axis is made
+  // from, and how much of each. Destination pixel i uses the source
+  // pixels first[i], first[i] + 1, ... with the weights
+  // weights[start[i]] ... weights[start[i + 1] - 1]. Every weight is
+  // positive and they add up to the same total for every destination
+  // pixel.
+  struct AxisTaps {
+    std::vector<int> first;
+    std::vector<int> start;
+    std::vector<int> weights;
+    int total;
+  };
+
+  void buildTaps(int srcSize, int dstSize, AxisTaps* taps)
+  {
+    int64_t S = srcSize;
+    int64_t D = dstSize;
+
+    taps->first.resize(dstSize);
+    taps->start.resize(dstSize + 1);
+    taps->weights.clear();
+
+    if (dstSize <= srcSize) {
+      // Area averaging. In units of 1/D source pixels, destination
+      // pixel i covers [i*S, (i+1)*S) and source pixel j covers
+      // [j*D, (j+1)*D). The weight is the length of the overlap.
+      taps->total = srcSize;
+
+      for (int i = 0; i < dstSize; i++) {
+        int64_t lo = i * S;
+        int64_t hi = (i + 1) * S;
+        int64_t firstSrc = lo / D;
+        int64_t lastSrc = (hi - 1) / D;
+
+        taps->first[i] = static_cast<int>(firstSrc);
+        taps->start[i] = static_cast<int>(taps->weights.size());
+
+        for (int64_t j = firstSrc; j <= lastSrc; j++) {
+          int64_t from = j * D;
+          int64_t to = (j + 1) * D;
+
+          if (from < lo)
+            from = lo;
+          if (to > hi)
+            to = hi;
+
+          taps->weights.push_back(static_cast<int>(to - from));
+        }
+      }
+    } else {
+      // Linear interpolation between the centres of the two nearest
+      // source pixels. The centre of destination pixel i is at source
+      // position ((2*i + 1) * S - D) / (2*D), counted from the centre
+      // of source pixel 0. Outside the outermost centres the edge
+      // pixel is used alone.
+      int64_t den = 2 * D;
+
+      taps->total = static_cast<int>(den);
+
+      for (int i = 0; i < dstSize; i++) {
+        int64_t num = (2 * static_cast<int64_t>(i) + 1) * S - D;
+        int64_t j = floorDiv(num, den);
+        int64_t frac = num - j * den;
+
+        taps->start[i] = static_cast<int>(taps->weights.size());
+
+        if (j < 0) {
+          taps->first[i] = 0;
+          taps->weights.push_back(static_cast<int>(den));
+        } else if (j >= S - 1) {
+          taps->first[i] = srcSize - 1;
+          taps->weights.push_back(static_cast<int>(den));
+        } else {
+          taps->first[i] = static_cast<int>(j);
+          taps->weights.push_back(static_cast<int>(den - frac));
+          if (frac > 0)
+            taps->weights.push_back(static_cast<int>(frac));
+        }
+      }
+    }
+
+    taps->start[dstSize] = static_cast<int>(taps->weights.size());
   }
 
 } // namespace
@@ -157,6 +244,74 @@ namespace {
 
     return core::Rect(static_cast<int>(left), static_cast<int>(top),
                       static_cast<int>(right), static_cast<int>(bottom));
+  }
+
+  void scaleRGBA(const uint8_t* src, int srcW, int srcH,
+                 uint8_t* dst, int dstW, int dstH)
+  {
+    if (srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0)
+      return;
+
+    // The filter below would also give this, except that it clears the
+    // colour of fully transparent pixels
+    if (srcW == dstW && srcH == dstH) {
+      memcpy(dst, src, static_cast<size_t>(srcW) * srcH * 4);
+      return;
+    }
+
+    AxisTaps tapsX, tapsY;
+
+    buildTaps(srcW, dstW, &tapsX);
+    buildTaps(srcH, dstH, &tapsY);
+
+    // At most 2048 * 2048 for sizes up to 1024, so the sums below stay
+    // far inside 64 bits (255 * 255 * 2^22 < 2^38)
+    uint64_t total = static_cast<uint64_t>(tapsX.total) * tapsY.total;
+
+    uint8_t* out = dst;
+
+    for (int dy = 0; dy < dstH; dy++) {
+      for (int dx = 0; dx < dstW; dx++) {
+        // Sum of weight * alpha, and of weight * alpha * colour
+        uint64_t sumA = 0;
+        uint64_t sumC[3] = { 0, 0, 0 };
+
+        for (int ty = tapsY.start[dy]; ty < tapsY.start[dy + 1]; ty++) {
+          int sy = tapsY.first[dy] + (ty - tapsY.start[dy]);
+          const uint8_t* row = src + static_cast<size_t>(sy) * srcW * 4;
+
+          for (int tx = tapsX.start[dx]; tx < tapsX.start[dx + 1]; tx++) {
+            int sx = tapsX.first[dx] + (tx - tapsX.start[dx]);
+            const uint8_t* in = row + static_cast<size_t>(sx) * 4;
+            uint64_t weight;
+
+            if (in[3] == 0)
+              continue;
+
+            weight = static_cast<uint64_t>(tapsY.weights[ty]) *
+                     tapsX.weights[tx] * in[3];
+
+            sumA += weight;
+            sumC[0] += weight * in[0];
+            sumC[1] += weight * in[1];
+            sumC[2] += weight * in[2];
+          }
+        }
+
+        uint8_t alpha = static_cast<uint8_t>((sumA + total / 2) / total);
+
+        if (alpha == 0) {
+          out[0] = out[1] = out[2] = 0;
+        } else {
+          out[0] = static_cast<uint8_t>((sumC[0] + sumA / 2) / sumA);
+          out[1] = static_cast<uint8_t>((sumC[1] + sumA / 2) / sumA);
+          out[2] = static_cast<uint8_t>((sumC[2] + sumA / 2) / sumA);
+        }
+        out[3] = alpha;
+
+        out += 4;
+      }
+    }
   }
 
 } // namespace scaling

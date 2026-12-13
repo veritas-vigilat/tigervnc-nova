@@ -1507,8 +1507,9 @@ void DesktopWindow::repositionWidgets()
     vpSize = fbSize;
   }
 
-  if ((vpSize.x != viewport->w()) || (vpSize.y != viewport->h()))
-    viewport->size(vpSize.x, vpSize.y);
+  // Also when the size is the same, as this is where the viewport
+  // notices that the scale changed because of a new framebuffer size
+  viewport->size(vpSize.x, vpSize.y);
 
   // The scale might have changed even if the viewport size didn't, and
   // nothing stale may remain in the bars around the viewport

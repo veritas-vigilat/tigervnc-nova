@@ -20,6 +20,11 @@
 #include <config.h>
 #endif
 
+#include <stdint.h>
+#include <string.h>
+
+#include <vector>
+
 #include <gtest/gtest.h>
 
 #include <core/Rect.h>
@@ -685,6 +690,264 @@ TEST(ScaleGeometry, large16384NoOverflow)
   EXPECT_EQ(r.tl.y, 4095);
   EXPECT_EQ(r.br.x, 8192);
   EXPECT_EQ(r.br.y, 8192);
+}
+
+// Checks one RGBA pixel
+static void expectPixel(const uint8_t* p, int r, int g, int b, int a)
+{
+  EXPECT_EQ(p[0], r);
+  EXPECT_EQ(p[1], g);
+  EXPECT_EQ(p[2], b);
+  EXPECT_EQ(p[3], a);
+}
+
+TEST(ScaleGeometry, rgbaIdentityIsExactCopy)
+{
+  // Includes transparent pixels with a colour, which must survive
+  const uint8_t src[3 * 2 * 4] = {
+    1, 2, 3, 255,      40, 50, 60, 128,   200, 100, 50, 0,
+    255, 255, 255, 1,  0, 0, 0, 0,        9, 8, 7, 254
+  };
+  uint8_t dst[sizeof(src)];
+
+  memset(dst, 0xaa, sizeof(dst));
+  scaling::scaleRGBA(src, 3, 2, dst, 3, 2);
+  EXPECT_EQ(memcmp(src, dst, sizeof(src)), 0);
+}
+
+TEST(ScaleGeometry, rgbaUniformOpaqueStaysUniform)
+{
+  struct Size {
+    int w;
+    int h;
+  };
+
+  // Down, up, mixed and non-square. Every weighted average of equal
+  // opaque pixels is that same pixel, exactly.
+  const Size sizes[] = {
+    {1, 1}, {2, 2}, {3, 3}, {7, 5}, {8, 8}, {16, 9}, {4, 9}, {9, 4},
+    {1, 16}, {16, 1}
+  };
+
+  std::vector<uint8_t> src(4 * 4 * 4);
+  for (size_t i = 0; i < src.size(); i += 4) {
+    src[i + 0] = 200;
+    src[i + 1] = 100;
+    src[i + 2] = 50;
+    src[i + 3] = 255;
+  }
+
+  for (const Size& size : sizes) {
+    std::vector<uint8_t> dst(size.w * size.h * 4, 0xaa);
+
+    scaling::scaleRGBA(src.data(), 4, 4, dst.data(), size.w, size.h);
+
+    for (size_t i = 0; i < dst.size(); i += 4)
+      expectPixel(&dst[i], 200, 100, 50, 255);
+  }
+}
+
+TEST(ScaleGeometry, rgbaTransparentStaysTransparent)
+{
+  struct Size {
+    int w;
+    int h;
+  };
+
+  // Not 4x4, as an identity copy keeps the colour
+  const Size sizes[] = {
+    {1, 1}, {2, 2}, {3, 5}, {8, 8}, {9, 2}
+  };
+
+  // Transparent, but with a colour that must not show up anywhere
+  std::vector<uint8_t> src(4 * 4 * 4);
+  for (size_t i = 0; i < src.size(); i += 4) {
+    src[i + 0] = 10;
+    src[i + 1] = 20;
+    src[i + 2] = 30;
+    src[i + 3] = 0;
+  }
+
+  for (const Size& size : sizes) {
+    std::vector<uint8_t> dst(size.w * size.h * 4, 0xaa);
+
+    scaling::scaleRGBA(src.data(), 4, 4, dst.data(), size.w, size.h);
+
+    for (size_t i = 0; i < dst.size(); i += 4)
+      expectPixel(&dst[i], 0, 0, 0, 0);
+  }
+}
+
+TEST(ScaleGeometry, rgbaNoFringeWhenShrinking)
+{
+  // One opaque pixel followed by transparent magenta
+  const uint8_t src[4 * 1 * 4] = {
+    200, 100, 50, 255,  255, 0, 255, 0,  255, 0, 255, 0,  255, 0, 255, 0
+  };
+  uint8_t dst[2 * 1 * 4];
+
+  memset(dst, 0xaa, sizeof(dst));
+  scaling::scaleRGBA(src, 4, 1, dst, 2, 1);
+
+  // Half covered: alpha (255 + 0) / 2 = 127.5 -> 128, and the colour is
+  // that of the only pixel with any alpha
+  expectPixel(&dst[0], 200, 100, 50, 128);
+  // Not covered at all
+  expectPixel(&dst[4], 0, 0, 0, 0);
+}
+
+TEST(ScaleGeometry, rgbaNoFringeWhenEnlarging)
+{
+  // One opaque pixel next to transparent magenta
+  const uint8_t src[2 * 1 * 4] = {
+    200, 100, 50, 255,  255, 0, 255, 0
+  };
+  uint8_t dst[4 * 1 * 4];
+
+  memset(dst, 0xaa, sizeof(dst));
+  scaling::scaleRGBA(src, 2, 1, dst, 4, 1);
+
+  // The centres of the result pixels are at source positions -0.25,
+  // 0.25, 0.75 and 1.25, counted from the centre of source pixel 0.
+  // That gives the opaque pixel the weights 1, 3/4, 1/4 and 0.
+  expectPixel(&dst[0], 200, 100, 50, 255);
+  // 255 * 3 / 4 = 191.25 -> 191
+  expectPixel(&dst[4], 200, 100, 50, 191);
+  // 255 * 1 / 4 = 63.75 -> 64
+  expectPixel(&dst[8], 200, 100, 50, 64);
+  expectPixel(&dst[12], 0, 0, 0, 0);
+}
+
+TEST(ScaleGeometry, rgbaOneByOne)
+{
+  // 1x1 to NxM: every result pixel is that one pixel
+  const uint8_t one[4] = { 1, 2, 3, 128 };
+  std::vector<uint8_t> big(5 * 3 * 4, 0xaa);
+
+  scaling::scaleRGBA(one, 1, 1, big.data(), 5, 3);
+
+  for (size_t i = 0; i < big.size(); i += 4)
+    expectPixel(&big[i], 1, 2, 3, 128);
+
+  // 2x2 opaque to 1x1: the plain average
+  const uint8_t opaque[2 * 2 * 4] = {
+    10, 20, 30, 255,  20, 40, 60, 255,
+    30, 60, 90, 255,  40, 80, 120, 255
+  };
+  uint8_t dst[4];
+
+  memset(dst, 0xaa, sizeof(dst));
+  scaling::scaleRGBA(opaque, 2, 2, dst, 1, 1);
+  expectPixel(dst, 25, 50, 75, 255);
+
+  // 2x2 half transparent to 1x1: alpha (255 + 255 + 0 + 0) / 4 = 127.5
+  // -> 128, and red is the average of the two opaque pixels only,
+  // (100 + 200) / 2 = 150, with no trace of the transparent green
+  const uint8_t half[2 * 2 * 4] = {
+    100, 0, 0, 255,  200, 0, 0, 255,
+    0, 255, 0, 0,    0, 255, 0, 0
+  };
+
+  memset(dst, 0xaa, sizeof(dst));
+  scaling::scaleRGBA(half, 2, 2, dst, 1, 1);
+  expectPixel(dst, 150, 0, 0, 128);
+}
+
+TEST(ScaleGeometry, rgbaNonSquareScale)
+{
+  // 4x2 with an opaque left half, to 2x4: halved in x, doubled in y
+  uint8_t src[4 * 2 * 4];
+  uint8_t dst[2 * 4 * 4];
+
+  for (int y = 0; y < 2; y++) {
+    for (int x = 0; x < 4; x++) {
+      uint8_t* p = &src[(y * 4 + x) * 4];
+
+      if (x < 2) {
+        p[0] = 200;
+        p[1] = 100;
+        p[2] = 50;
+        p[3] = 255;
+      } else {
+        p[0] = 255;
+        p[1] = 0;
+        p[2] = 255;
+        p[3] = 0;
+      }
+    }
+  }
+
+  memset(dst, 0xaa, sizeof(dst));
+  scaling::scaleRGBA(src, 4, 2, dst, 2, 4);
+
+  // Both rows are the same, so every result row is too: the left pixel
+  // is made of the two opaque ones, the right of the two transparent
+  for (int y = 0; y < 4; y++) {
+    expectPixel(&dst[(y * 2 + 0) * 4], 200, 100, 50, 255);
+    expectPixel(&dst[(y * 2 + 1) * 4], 0, 0, 0, 0);
+  }
+}
+
+TEST(ScaleGeometry, rgbaZeroAndNegativeSizes)
+{
+  const uint8_t src[2 * 2 * 4] = {
+    1, 2, 3, 255,  4, 5, 6, 255,
+    7, 8, 9, 255,  10, 11, 12, 255
+  };
+  uint8_t dst[2 * 2 * 4];
+
+  memset(dst, 0xaa, sizeof(dst));
+
+  scaling::scaleRGBA(src, 0, 2, dst, 2, 2);
+  scaling::scaleRGBA(src, 2, 0, dst, 2, 2);
+  scaling::scaleRGBA(src, 2, 2, dst, 0, 2);
+  scaling::scaleRGBA(src, 2, 2, dst, 2, 0);
+  scaling::scaleRGBA(src, -1, 2, dst, 2, 2);
+  scaling::scaleRGBA(src, 2, -1, dst, 2, 2);
+  scaling::scaleRGBA(src, 2, 2, dst, -1, 2);
+  scaling::scaleRGBA(src, 2, 2, dst, 2, -1);
+  scaling::scaleRGBA(src, 0, 0, dst, 0, 0);
+
+  for (size_t i = 0; i < sizeof(dst); i++)
+    EXPECT_EQ(dst[i], 0xaa);
+}
+
+TEST(ScaleGeometry, rgbaLarge1024NoOverflow)
+{
+  // The largest possible sums: everything 255. Any overflow would make
+  // the result something other than the same opaque white.
+  std::vector<uint8_t> big(1024 * 1024 * 4, 255);
+  uint8_t one[4];
+
+  memset(one, 0xaa, sizeof(one));
+  scaling::scaleRGBA(big.data(), 1024, 1024, one, 1, 1);
+  expectPixel(one, 255, 255, 255, 255);
+
+  // And the largest weights: 1x1 to 1024x1024
+  const uint8_t white[4] = { 255, 255, 255, 255 };
+  bool same = true;
+
+  memset(big.data(), 0xaa, big.size());
+  scaling::scaleRGBA(white, 1, 1, big.data(), 1024, 1024);
+
+  for (size_t i = 0; i < big.size(); i++) {
+    if (big[i] != 255)
+      same = false;
+  }
+  EXPECT_TRUE(same);
+
+  // A slight shrink, where every result pixel mixes four source pixels
+  std::vector<uint8_t> dst(1023 * 1023 * 4, 0xaa);
+
+  memset(big.data(), 255, big.size());
+  scaling::scaleRGBA(big.data(), 1024, 1024, dst.data(), 1023, 1023);
+
+  same = true;
+  for (size_t i = 0; i < dst.size(); i++) {
+    if (dst[i] != 255)
+      same = false;
+  }
+  EXPECT_TRUE(same);
 }
 
 int main(int argc, char** argv)

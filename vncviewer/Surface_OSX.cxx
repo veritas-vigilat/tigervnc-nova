@@ -36,7 +36,8 @@ static CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
 
 static CGImageRef create_image(CGColorSpaceRef lut,
                                const unsigned char* data,
-                               int w, int h, bool skip_alpha)
+                               int w, int h, bool skip_alpha,
+                               bool interpolate=false)
 {
   CGDataProviderRef provider;
   CGImageAlphaInfo alpha;
@@ -57,7 +58,7 @@ static CGImageRef create_image(CGColorSpaceRef lut,
 
   image = CGImageCreate(w, h, 8, 32, w * 4, lut,
                         alpha | kCGBitmapByteOrder32Little,
-                        provider, nullptr, false,
+                        provider, nullptr, interpolate,
                         kCGRenderingIntentDefault);
   CGDataProviderRelease(provider);
   if (!image)
@@ -101,6 +102,41 @@ static void render(CGContextRef gc, CGColorSpaceRef lut,
   CGContextRestoreGState(gc);
 
   CGImageRelease(subimage);
+  CGImageRelease(image);
+}
+
+static void render_scaled(CGContextRef gc, CGColorSpaceRef lut,
+                          const unsigned char* data,
+                          CGBlendMode mode, CGFloat alpha,
+                          int src_w, int src_h,
+                          int dst_x, int dst_y, int dst_w, int dst_h,
+                          int clip_x, int clip_y, int clip_w, int clip_h)
+{
+  CGRect rect;
+  CGImageRef image;
+
+  image = create_image(lut, data, src_w, src_h, mode == kCGBlendModeCopy, true);
+
+  CGContextSaveGState(gc);
+
+  rect.origin.x = clip_x;
+  rect.origin.y = clip_y;
+  rect.size.width = clip_w;
+  rect.size.height = clip_h;
+  CGContextClipToRect(gc, rect);
+
+  CGContextSetBlendMode(gc, mode);
+  CGContextSetAlpha(gc, alpha);
+  CGContextSetInterpolationQuality(gc, kCGInterpolationHigh);
+
+  rect.origin.x = dst_x;
+  rect.origin.y = dst_y;
+  rect.size.width = dst_w;
+  rect.size.height = dst_h;
+  CGContextDrawImage(gc, rect, image);
+
+  CGContextRestoreGState(gc);
+
   CGImageRelease(image);
 }
 
@@ -171,6 +207,101 @@ void Surface::draw(Surface* dst, int src_x, int src_y,
 
   render(bitmap, srgb, data, kCGBlendModeCopy, 1.0,
          src_x, src_y, width(), height(), dst_x, dst_y, dst_w, dst_h);
+
+  CGContextRelease(bitmap);
+}
+
+void Surface::drawScaled(int dst_x, int dst_y, int dst_w, int dst_h,
+                         int clip_x, int clip_y, int clip_w, int clip_h)
+{
+  CGColorSpaceRef lut;
+  int cx1, cy1, cx2, cy2, cw, ch;
+  int win_h;
+
+  if ((width() <= 0) || (height() <= 0) ||
+      (dst_w <= 0) || (dst_h <= 0) ||
+      (clip_w <= 0) || (clip_h <= 0))
+    return;
+
+  cx1 = (clip_x > dst_x) ? clip_x : dst_x;
+  cy1 = (clip_y > dst_y) ? clip_y : dst_y;
+  cx2 = (clip_x + clip_w < dst_x + dst_w) ? (clip_x + clip_w) : (dst_x + dst_w);
+  cy2 = (clip_y + clip_h < dst_y + dst_h) ? (clip_y + clip_h) : (dst_y + dst_h);
+  cw = cx2 - cx1;
+  ch = cy2 - cy1;
+  if ((cw <= 0) || (ch <= 0))
+    return;
+
+  if ((dst_w == width()) && (dst_h == height())) {
+    draw(cx1 - dst_x, cy1 - dst_y, cx1, cy1, cw, ch);
+    return;
+  }
+
+  CGContextSaveGState(fl_gc);
+
+  // Reset the transformation matrix back to the default identity
+  // matrix as otherwise we get a massive performance hit
+  CGContextConcatCTM(fl_gc, CGAffineTransformInvert(CGContextGetCTM(fl_gc)));
+
+  // macOS Coordinates are from bottom left, not top left
+  win_h = Fl_Window::current()->h();
+  dst_y = win_h - (dst_y + dst_h);
+  cy1 = win_h - (cy1 + ch);
+
+  lut = CGBitmapContextGetColorSpace(fl_gc);
+  assert(lut);
+
+  try {
+    render_scaled(fl_gc, lut, data, kCGBlendModeCopy, 1.0,
+                  width(), height(), dst_x, dst_y, dst_w, dst_h,
+                  cx1, cy1, cw, ch);
+  } catch (...) {
+    CGContextRestoreGState(fl_gc);
+    throw;
+  }
+
+  CGContextRestoreGState(fl_gc);
+}
+
+void Surface::drawScaled(Surface* dst, int dst_x, int dst_y, int dst_w, int dst_h,
+                         int clip_x, int clip_y, int clip_w, int clip_h)
+{
+  CGContextRef bitmap;
+  int cx1, cy1, cx2, cy2, cw, ch;
+
+  if ((width() <= 0) || (height() <= 0) ||
+      (dst_w <= 0) || (dst_h <= 0) ||
+      (clip_w <= 0) || (clip_h <= 0))
+    return;
+
+  cx1 = (clip_x > dst_x) ? clip_x : dst_x;
+  cy1 = (clip_y > dst_y) ? clip_y : dst_y;
+  cx2 = (clip_x + clip_w < dst_x + dst_w) ? (clip_x + clip_w) : (dst_x + dst_w);
+  cy2 = (clip_y + clip_h < dst_y + dst_h) ? (clip_y + clip_h) : (dst_y + dst_h);
+  cw = cx2 - cx1;
+  ch = cy2 - cy1;
+  if ((cw <= 0) || (ch <= 0))
+    return;
+
+  if ((dst_w == width()) && (dst_h == height())) {
+    draw(dst, cx1 - dst_x, cy1 - dst_y, cx1, cy1, cw, ch);
+    return;
+  }
+
+  bitmap = make_bitmap(dst->width(), dst->height(), dst->data);
+
+  // macOS Coordinates are from bottom left, not top left
+  dst_y = dst->height() - (dst_y + dst_h);
+  cy1 = dst->height() - (cy1 + ch);
+
+  try {
+    render_scaled(bitmap, srgb, data, kCGBlendModeCopy, 1.0,
+                  width(), height(), dst_x, dst_y, dst_w, dst_h,
+                  cx1, cy1, cw, ch);
+  } catch (...) {
+    CGContextRelease(bitmap);
+    throw;
+  }
 
   CGContextRelease(bitmap);
 }

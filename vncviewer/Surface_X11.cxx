@@ -61,6 +61,94 @@ void Surface::draw(Surface* dst, int src_x, int src_y,
                    src_x, src_y, 0, 0, dst_x, dst_y, dst_w, dst_h);
 }
 
+static void composite_scaled(Picture src, int src_w, int src_h, Picture dst,
+                             int dst_x, int dst_y, int dst_w, int dst_h,
+                             int cx1, int cy1, int cw, int ch)
+{
+  XTransform xform = {{
+    { (XFixed)((double)src_w * 65536.0 / dst_w + 0.5), 0, 0 },
+    { 0, (XFixed)((double)src_h * 65536.0 / dst_h + 0.5), 0 },
+    { 0, 0, XDoubleToFixed(1) }
+  }};
+  XTransform identity = {{
+    { XDoubleToFixed(1), 0, 0 },
+    { 0, XDoubleToFixed(1), 0 },
+    { 0, 0, XDoubleToFixed(1) }
+  }};
+  XRenderPictureAttributes attr;
+
+  attr.repeat = RepeatPad;
+  XRenderChangePicture(fl_display, src, CPRepeat, &attr);
+  XRenderSetPictureTransform(fl_display, src, &xform);
+  XRenderSetPictureFilter(fl_display, src, FilterBilinear, nullptr, 0);
+
+  XRenderComposite(fl_display, PictOpSrc, src, None, dst,
+                   cx1 - dst_x, cy1 - dst_y, 0, 0,
+                   cx1, cy1, cw, ch);
+
+  XRenderSetPictureFilter(fl_display, src, FilterNearest, nullptr, 0);
+  XRenderSetPictureTransform(fl_display, src, &identity);
+  attr.repeat = RepeatNone;
+  XRenderChangePicture(fl_display, src, CPRepeat, &attr);
+}
+
+void Surface::drawScaled(int dst_x, int dst_y, int dst_w, int dst_h,
+                         int clip_x, int clip_y, int clip_w, int clip_h)
+{
+  Picture winPict;
+  int cx1, cy1, cx2, cy2;
+
+  if ((width() <= 0) || (height() <= 0) ||
+      (dst_w <= 0) || (dst_h <= 0) ||
+      (clip_w <= 0) || (clip_h <= 0))
+    return;
+
+  cx1 = (clip_x > dst_x) ? clip_x : dst_x;
+  cy1 = (clip_y > dst_y) ? clip_y : dst_y;
+  cx2 = (clip_x + clip_w < dst_x + dst_w) ? (clip_x + clip_w) : (dst_x + dst_w);
+  cy2 = (clip_y + clip_h < dst_y + dst_h) ? (clip_y + clip_h) : (dst_y + dst_h);
+  if ((cx2 <= cx1) || (cy2 <= cy1))
+    return;
+
+  if ((dst_w == width()) && (dst_h == height())) {
+    draw(cx1 - dst_x, cy1 - dst_y, cx1, cy1, cx2 - cx1, cy2 - cy1);
+    return;
+  }
+
+  winPict = XRenderCreatePicture(fl_display, fl_window, visFormat, 0, nullptr);
+  composite_scaled(picture, width(), height(), winPict,
+                   dst_x, dst_y, dst_w, dst_h,
+                   cx1, cy1, cx2 - cx1, cy2 - cy1);
+  XRenderFreePicture(fl_display, winPict);
+}
+
+void Surface::drawScaled(Surface* dst, int dst_x, int dst_y, int dst_w, int dst_h,
+                         int clip_x, int clip_y, int clip_w, int clip_h)
+{
+  int cx1, cy1, cx2, cy2;
+
+  if ((width() <= 0) || (height() <= 0) ||
+      (dst_w <= 0) || (dst_h <= 0) ||
+      (clip_w <= 0) || (clip_h <= 0))
+    return;
+
+  cx1 = (clip_x > dst_x) ? clip_x : dst_x;
+  cy1 = (clip_y > dst_y) ? clip_y : dst_y;
+  cx2 = (clip_x + clip_w < dst_x + dst_w) ? (clip_x + clip_w) : (dst_x + dst_w);
+  cy2 = (clip_y + clip_h < dst_y + dst_h) ? (clip_y + clip_h) : (dst_y + dst_h);
+  if ((cx2 <= cx1) || (cy2 <= cy1))
+    return;
+
+  if ((dst_w == width()) && (dst_h == height())) {
+    draw(dst, cx1 - dst_x, cy1 - dst_y, cx1, cy1, cx2 - cx1, cy2 - cy1);
+    return;
+  }
+
+  composite_scaled(picture, width(), height(), dst->picture,
+                   dst_x, dst_y, dst_w, dst_h,
+                   cx1, cy1, cx2 - cx1, cy2 - cy1);
+}
+
 static Picture alpha_mask(int a)
 {
   Pixmap pixmap;

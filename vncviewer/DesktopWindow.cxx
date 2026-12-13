@@ -43,6 +43,7 @@
 #include "parameters.h"
 #include "vncviewer.h"
 #include "CConn.h"
+#include "ScaleGeometry.h"
 #include "Surface.h"
 #include "Viewport.h"
 #include "touch.h"
@@ -87,7 +88,7 @@ DesktopWindow::DesktopWindow(int w, int h, CConn* cc_)
   : Fl_Window(w, h), cc(cc_), offscreen(nullptr),
     firstUpdate(true),
     delayedFullscreen(false), sentDesktopSize(false),
-    pendingRemoteResize(false), lastResize({0, 0}),
+    scaledToFit(scaleToFit), pendingRemoteResize(false), lastResize({0, 0}),
     keyboardGrabbed(false), mouseGrabbed(false), regrabOnFocus(false),
     statsLastUpdates(0), statsLastPixels(0), statsLastPosition(0),
     statsGraph(nullptr)
@@ -353,7 +354,8 @@ void DesktopWindow::resizeFramebuffer(int new_w, int new_h)
 {
   bool maximized;
 
-  if ((new_w == viewport->w()) && (new_h == viewport->h()))
+  if ((new_w == viewport->framebufferWidth()) &&
+      (new_h == viewport->framebufferHeight()))
     return;
 
   maximized = false;
@@ -371,15 +373,17 @@ void DesktopWindow::resizeFramebuffer(int new_w, int new_h)
 
   // If we're letting the viewport match the window perfectly, then
   // keep things that way for the new size, otherwise just keep things
-  // like they are.
-  if (!fullscreen_active() && !maximized && !pendingRemoteResize &&
+  // like they are. When scaling, the window size is the user's choice
+  // and the viewport is simply fitted to it again.
+  if (!scaleToFit && !fullscreen_active() && !maximized && !pendingRemoteResize &&
       !Fl::has_timeout(handleResizeTimeout, this)) {
     if ((w() == viewport->w()) && (h() == viewport->h()))
       size(new_w, new_h);
   }
 
-  viewport->size(new_w, new_h);
+  viewport->setFramebufferSize(new_w, new_h);
 
+  // This also gives the viewport its new size
   repositionWidgets();
 }
 
@@ -406,15 +410,24 @@ void DesktopWindow::setCursorPos(const core::Point& pos)
     // Do nothing if we do not have the mouse captured.
     return;
   }
+
+  // The server gives us a framebuffer position
+  core::Point vpPos;
+
+  vpPos = scaling::toViewport(pos,
+                              {viewport->w(), viewport->h()},
+                              {viewport->framebufferWidth(),
+                               viewport->framebufferHeight()});
+
 #if defined(WIN32)
-  SetCursorPos(pos.x + x_root() + viewport->x(),
-               pos.y + y_root() + viewport->y());
+  SetCursorPos(vpPos.x + x_root() + viewport->x(),
+               vpPos.y + y_root() + viewport->y());
 #elif defined(__APPLE__)
-  cocoa_set_cursor_pos(pos.x + x_root() + viewport->x(),
-                       pos.y + y_root() + viewport->y());
+  cocoa_set_cursor_pos(vpPos.x + x_root() + viewport->x(),
+                       vpPos.y + y_root() + viewport->y());
 #else // Assume this is Xlib
-  x11_warp_pointer(pos.x + x_root() + viewport->x(),
-                   pos.y + y_root() + viewport->y());
+  x11_warp_pointer(vpPos.x + x_root() + viewport->x(),
+                   vpPos.y + y_root() + viewport->y());
 #endif
 }
 
@@ -914,7 +927,8 @@ int DesktopWindow::handle(int event)
         ungrabPointer();
 #endif
     }
-    if (fullscreen_active()) {
+    // There is nothing to scroll when everything is scaled to fit
+    if (fullscreen_active() && !scaleToFit) {
       // calculate width of "edge" regions
       edge_scroll_size_x = w() / EDGE_SCROLL_SIZE;
       edge_scroll_size_y = h() / EDGE_SCROLL_SIZE;
@@ -1279,6 +1293,10 @@ void DesktopWindow::remoteResize()
   if (viewOnly)
     return;
 
+  // We adapt to the remote size when scaling, not the other way around
+  if (scaleToFit)
+    return;
+
   if (!::remoteResize)
     return;
   if (!cc->server.supportsSetDesktopSize)
@@ -1476,6 +1494,26 @@ void DesktopWindow::remoteResize()
 void DesktopWindow::repositionWidgets()
 {
   int new_x, new_y;
+  core::Point fbSize, vpSize;
+
+  // Viewport size
+
+  fbSize = {viewport->framebufferWidth(), viewport->framebufferHeight()};
+  if (scaleToFit) {
+    // Never larger than the window, so the code below will centre it
+    // and there is nothing to scroll
+    vpSize = scaling::fitSize(fbSize, {w(), h()});
+  } else {
+    vpSize = fbSize;
+  }
+
+  if ((vpSize.x != viewport->w()) || (vpSize.y != viewport->h()))
+    viewport->size(vpSize.x, vpSize.y);
+
+  // The scale might have changed even if the viewport size didn't, and
+  // nothing stale may remain in the bars around the viewport
+  if (scaleToFit)
+    damage(FL_DAMAGE_ALL);
 
   // Viewport position
 
@@ -1508,7 +1546,7 @@ void DesktopWindow::repositionWidgets()
 
   // Scrollbars visbility
 
-  if (fullscreen_active()) {
+  if (fullscreen_active() || scaleToFit) {
     hscroll->hide();
     vscroll->hide();
   } else {
@@ -1575,6 +1613,28 @@ void DesktopWindow::handleOptions(void *data)
     self->fullscreen_on();
   else if (!fullScreen && self->fullscreen_active())
     self->fullscreen_off();
+
+  self->updateScaling();
+}
+
+void DesktopWindow::updateScaling()
+{
+  if (scaleToFit == scaledToFit)
+    return;
+
+  scaledToFit = scaleToFit;
+
+  repositionWidgets();
+
+  // Everything is drawn differently now
+  damage(FL_DAMAGE_ALL);
+
+  // The remote size was left alone whilst we were scaling. A size
+  // requested for the start of the session no longer applies.
+  if (!scaleToFit) {
+    sentDesktopSize = true;
+    remoteResize();
+  }
 }
 
 void DesktopWindow::handleFullscreenTimeout(void *data)
@@ -1627,7 +1687,7 @@ void DesktopWindow::handleEdgeScroll(void *data)
 
   assert(self);
 
-  if (!self->fullscreen_active())
+  if (!self->fullscreen_active() || scaleToFit)
     return;
 
   mx = Fl::event_x();

@@ -43,6 +43,12 @@ public:
   Viewport(int w, int h, CConn* cc_);
   ~Viewport();
 
+  // Size of the remote framebuffer. This can differ from the size of
+  // the widget, in which case the framebuffer is drawn scaled.
+  void setFramebufferSize(int w, int h);
+  int framebufferWidth();
+  int framebufferHeight();
+
   // Flush updates to screen
   void updateWindow();
 
@@ -83,6 +89,9 @@ private:
 
   void handlePointerEvent(const core::Point& pos, uint16_t buttonMask);
   static void handlePointerTimeout(void *data);
+
+  // Is the framebuffer drawn at a different size than its own?
+  bool isScaled();
 
   void resetKeyboard();
 

@@ -79,6 +79,9 @@ public:
 
   void fullscreen_on();
 
+  // Apply a changed scaleToFit setting
+  void updateScaling();
+
   // Grab keyboard events from desktop environment
   void grabKeyboard();
   void ungrabKeyboard();
@@ -138,6 +141,9 @@ private:
   bool firstUpdate;
   bool delayedFullscreen;
   bool sentDesktopSize;
+
+  // The scaleToFit setting the current layout was made for
+  bool scaledToFit;
 
   bool pendingRemoteResize;
   struct timeval lastResize;

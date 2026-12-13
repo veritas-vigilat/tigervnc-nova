@@ -57,6 +57,7 @@
 #include "vncviewer.h"
 
 #include "PlatformPixelBuffer.h"
+#include "ScaleGeometry.h"
 
 #include <FL/fl_draw.H>
 #include <FL/fl_ask.H>
@@ -82,7 +83,7 @@ static core::LogWriter vlog("Viewport");
 // Menu constants
 
 enum { ID_DISCONNECT, ID_FULLSCREEN, ID_MINIMIZE, ID_RESIZE,
-       ID_CTRL, ID_ALT, ID_CTRLALTDEL,
+       ID_SCALE, ID_CTRL, ID_ALT, ID_CTRLALTDEL,
        ID_REFRESH, ID_OPTIONS, ID_INFO, ID_ABOUT };
 
 // Used for fake key presses from the menu
@@ -182,6 +183,24 @@ void Viewport::updateWindow()
   core::Rect r;
 
   r = frameBuffer->getDamage();
+
+  // The scaling filter makes a framebuffer pixel affect a few of its
+  // neighbours on screen as well, hence the margin. That reach grows
+  // with the scale when the picture is enlarged. The filters differ
+  // between platforms and are not all documented, so be generous.
+  if (isScaled() && !r.is_empty()) {
+    int margin;
+
+    margin = w() / frameBuffer->width();
+    if (margin < h() / frameBuffer->height())
+      margin = h() / frameBuffer->height();
+    margin = margin * 3 + 4;
+
+    r = scaling::toViewport(r, {w(), h()},
+                            {frameBuffer->width(), frameBuffer->height()},
+                            margin);
+  }
+
   damage(FL_DAMAGE_USER1, r.tl.x + x(), r.tl.y + y(), r.width(), r.height());
 }
 
@@ -386,6 +405,11 @@ void Viewport::draw(Surface* dst)
   if ((W == 0) || (H == 0))
     return;
 
+  if (isScaled()) {
+    frameBuffer->drawScaled(dst, x(), y(), w(), h(), X, Y, W, H);
+    return;
+  }
+
   frameBuffer->draw(dst, X - x(), Y - y(), X, Y, W, H);
 }
 
@@ -399,22 +423,52 @@ void Viewport::draw()
   if ((W == 0) || (H == 0))
     return;
 
+  if (isScaled()) {
+    frameBuffer->drawScaled(x(), y(), w(), h(), X, Y, W, H);
+    return;
+  }
+
   frameBuffer->draw(X - x(), Y - y(), X, Y, W, H);
 }
 
 
 void Viewport::resize(int x, int y, int w, int h)
 {
-  if ((w != frameBuffer->width()) || (h != frameBuffer->height())) {
-    vlog.debug("Resizing framebuffer from %dx%d to %dx%d",
-               frameBuffer->width(), frameBuffer->height(), w, h);
-
-    frameBuffer = new PlatformPixelBuffer(w, h);
-    assert(frameBuffer);
-    cc->setFramebuffer(frameBuffer);
-  }
-
+  // The size of the widget is independent of the size of the
+  // framebuffer, see setFramebufferSize()
   Fl_Widget::resize(x, y, w, h);
+}
+
+
+void Viewport::setFramebufferSize(int w, int h)
+{
+  if ((w == frameBuffer->width()) && (h == frameBuffer->height()))
+    return;
+
+  vlog.debug("Resizing framebuffer from %dx%d to %dx%d",
+             frameBuffer->width(), frameBuffer->height(), w, h);
+
+  frameBuffer = new PlatformPixelBuffer(w, h);
+  assert(frameBuffer);
+  cc->setFramebuffer(frameBuffer);
+}
+
+
+int Viewport::framebufferWidth()
+{
+  return frameBuffer->width();
+}
+
+
+int Viewport::framebufferHeight()
+{
+  return frameBuffer->height();
+}
+
+
+bool Viewport::isScaled()
+{
+  return (w() != frameBuffer->width()) || (h() != frameBuffer->height());
 }
 
 
@@ -655,6 +709,17 @@ void Viewport::flushPendingClipboard()
 void Viewport::handlePointerEvent(const core::Point& pos,
                                   uint16_t buttonMask)
 {
+  // pos is relative to the widget, but everything from here on
+  // (button emulation, rate limiting, the server) wants framebuffer
+  // coordinates
+  if (isScaled()) {
+    filterPointerEvent(scaling::toFramebuffer(pos, {w(), h()},
+                                              {frameBuffer->width(),
+                                               frameBuffer->height()}),
+                       buttonMask);
+    return;
+  }
+
   filterPointerEvent(pos, buttonMask);
 }
 
@@ -938,7 +1003,10 @@ void Viewport::initContextMenu()
                 0, nullptr, (void*)ID_MINIMIZE, 0);
   fltk_menu_add(contextMenu, C_("ContextMenu|", "Resize &window to session"),
                 0, nullptr, (void*)ID_RESIZE,
-                (window()->fullscreen_active()?FL_MENU_INACTIVE:0) |
+                (window()->fullscreen_active()?FL_MENU_INACTIVE:0));
+  fltk_menu_add(contextMenu, C_("ContextMenu|", "Scale to &fit window"),
+                0, nullptr, (void*)ID_SCALE,
+                FL_MENU_TOGGLE | (scaleToFit?FL_MENU_VALUE:0) |
                 FL_MENU_DIVIDER);
 
   fltk_menu_add(contextMenu, C_("ContextMenu|", "&Ctrl"),
@@ -1015,7 +1083,11 @@ void Viewport::popupContextMenu()
   case ID_RESIZE:
     if (window()->fullscreen_active())
       break;
-    window()->size(w(), h());
+    window()->size(frameBuffer->width(), frameBuffer->height());
+    break;
+  case ID_SCALE:
+    scaleToFit.setParam(!scaleToFit);
+    ((DesktopWindow*)window())->updateScaling();
     break;
   case ID_CTRL:
     if (m->value())

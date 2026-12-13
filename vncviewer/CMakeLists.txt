@@ -16,6 +16,7 @@ add_executable(vncviewer
   CConn.cxx
   DesktopWindow.cxx
   EmulateMB.cxx
+  ScaleGeometry.cxx
   ServerDialog.cxx
   ShortcutHandler.cxx
   Surface.cxx

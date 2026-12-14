@@ -196,6 +196,11 @@ core::BoolParameter
              _("Scale the remote desktop to fit the local client "
                "window, preserving aspect ratio"),
              false);
+core::StringParameter
+  remoteDisplay("RemoteDisplay",
+                _("Which remote display or area to show (all, primary, "
+                  "a 1-based display number, or WxH+X+Y)"),
+                "all");
 
 core::BoolParameter
   viewOnly("ViewOnly",
@@ -297,6 +302,7 @@ static core::Parameter* parameterArray[] = {
   &fullScreenMode,
   &fullScreenSelectedMonitors,
   &scaleToFit,
+  &remoteDisplay,
   /* Input */
   &viewOnly,
   &emulateMiddleButton,

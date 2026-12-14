@@ -156,6 +156,54 @@ namespace {
     taps->start[dstSize] = static_cast<int>(taps->weights.size());
   }
 
+  bool isAsciiSpace(char c)
+  {
+    return c == ' ' || c == '\t' || c == '\r' ||
+           c == '\n' || c == '\v' || c == '\f';
+  }
+
+  bool isAsciiDigit(char c)
+  {
+    return c >= '0' && c <= '9';
+  }
+
+  char toAsciiLower(char c)
+  {
+    if (c >= 'A' && c <= 'Z')
+      return static_cast<char>(c - 'A' + 'a');
+    return c;
+  }
+
+  bool equalsIgnoreCase(const char* start, const char* end, const char* word)
+  {
+    const char* p = start;
+    while (p < end && *word != '\0') {
+      if (toAsciiLower(*p) != *word)
+        return false;
+      p++;
+      word++;
+    }
+    return p == end && *word == '\0';
+  }
+
+  // Parses one or more ASCII decimal digits in [0, 65535] without overflow.
+  bool parseUInt16(const char*& p, const char* end, int* out)
+  {
+    if (p >= end || !isAsciiDigit(*p))
+      return false;
+
+    int val = 0;
+    while (p < end && isAsciiDigit(*p)) {
+      val = val * 10 + (*p - '0');
+      if (val > 65535)
+        return false;
+      p++;
+    }
+
+    *out = val;
+    return true;
+  }
+
 } // namespace
 
   core::Point fitSize(const core::Point& fb, const core::Point& avail)
@@ -312,6 +360,90 @@ namespace {
         out += 4;
       }
     }
+  }
+
+  core::Rect selectArea(const char* choice, const core::Point& fb,
+                        const core::Rect* screens, int numScreens)
+  {
+    if (fb.x <= 0 || fb.y <= 0)
+      return core::Rect();
+
+    const core::Rect full(0, 0, fb.x, fb.y);
+
+    if (choice == nullptr)
+      return full;
+
+    const char* start = choice;
+    while (*start != '\0' && isAsciiSpace(*start))
+      start++;
+
+    const char* end = start + strlen(start);
+    while (end > start && isAsciiSpace(end[-1]))
+      end--;
+
+    if (start == end)
+      return full;
+
+    if (equalsIgnoreCase(start, end, "all"))
+      return full;
+
+    core::Rect area;
+
+    if (equalsIgnoreCase(start, end, "primary")) {
+      if (screens == nullptr || numScreens <= 0)
+        return full;
+
+      bool found = false;
+      for (int i = 0; i < numScreens; i++) {
+        if (screens[i].tl.x == 0 && screens[i].tl.y == 0) {
+          area = screens[i];
+          found = true;
+          break;
+        }
+      }
+      if (!found)
+        area = screens[0];
+    } else {
+      const char* p = start;
+      int first = 0;
+      if (!parseUInt16(p, end, &first))
+        return full;
+
+      if (p == end) {
+        if (first < 1 || screens == nullptr || numScreens <= 0 ||
+            first > numScreens)
+          return full;
+        area = screens[first - 1];
+      } else if (*p == 'x' || *p == 'X') {
+        p++;
+        int h = 0;
+        if (!parseUInt16(p, end, &h))
+          return full;
+        if (p >= end || *p != '+')
+          return full;
+        p++;
+        int x = 0;
+        if (!parseUInt16(p, end, &x))
+          return full;
+        if (p >= end || *p != '+')
+          return full;
+        p++;
+        int y = 0;
+        if (!parseUInt16(p, end, &y))
+          return full;
+        if (p != end)
+          return full;
+        area = core::Rect(x, y, x + first, y + h);
+      } else {
+        return full;
+      }
+    }
+
+    area = area.intersect(full);
+    if (area.is_empty())
+      return full;
+
+    return area;
   }
 
 } // namespace scaling

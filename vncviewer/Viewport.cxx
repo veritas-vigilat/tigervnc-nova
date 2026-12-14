@@ -23,6 +23,7 @@
 
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <stdexcept>
@@ -84,7 +85,9 @@ static core::LogWriter vlog("Viewport");
 
 enum { ID_DISCONNECT, ID_FULLSCREEN, ID_MINIMIZE, ID_RESIZE,
        ID_SCALE, ID_CTRL, ID_ALT, ID_CTRLALTDEL,
-       ID_REFRESH, ID_OPTIONS, ID_INFO, ID_ABOUT };
+       ID_REFRESH, ID_OPTIONS, ID_INFO, ID_ABOUT,
+       // Must be last, as one id follows for each remote display
+       ID_DISPLAY_ALL, ID_DISPLAY_FIRST };
 
 // Used for fake key presses from the menu
 static const int FAKE_CTRL_KEY_CODE = 0x10001;
@@ -130,6 +133,7 @@ Viewport::Viewport(int w, int h, CConn* cc_)
   frameBuffer = new PlatformPixelBuffer(w, h);
   assert(frameBuffer);
   cc->setFramebuffer(frameBuffer);
+  viewArea.setXYWH(0, 0, w, h);
 
   contextMenu = new Fl_Menu_Button(0, 0, 0, 0);
   // Setting box type to FL_NO_BOX prevents it from trying to draw the
@@ -189,22 +193,28 @@ void Viewport::updateWindow()
   core::Rect r;
 
   r = frameBuffer->getDamage();
+  if (r.is_empty())
+    return;
+
+  // Only the view area is shown, and the widget starts at its origin
+  r = r.intersect(viewArea);
+  if (r.is_empty())
+    return;
+  r = r.translate(viewArea.tl.negate());
 
   // The scaling filter makes a framebuffer pixel affect a few of its
   // neighbours on screen as well, hence the margin. That reach grows
   // with the scale when the picture is enlarged. The filters differ
   // between platforms and are not all documented, so be generous.
-  if (isScaled() && !r.is_empty()) {
+  if (isScaled()) {
     int margin;
 
-    margin = w() / frameBuffer->width();
-    if (margin < h() / frameBuffer->height())
-      margin = h() / frameBuffer->height();
+    margin = w() / viewArea.width();
+    if (margin < h() / viewArea.height())
+      margin = h() / viewArea.height();
     margin = margin * 3 + 4;
 
-    r = scaling::toViewport(r, {w(), h()},
-                            {frameBuffer->width(), frameBuffer->height()},
-                            margin);
+    r = scaling::toViewport(r, {w(), h()}, viewArea.dimensions(), margin);
   }
 
   damage(FL_DAMAGE_USER1, r.tl.x + x(), r.tl.y + y(), r.width(), r.height());
@@ -236,11 +246,10 @@ void Viewport::setCursor()
 
   // Remember what scale this image is for, see resize()
   cursorVpSize = {0, 0};
-  cursorFbSize = {0, 0};
-  if (isScaled() && (w() > 0) && (h() > 0) &&
-      (frameBuffer->width() > 0) && (frameBuffer->height() > 0)) {
+  cursorAreaSize = {0, 0};
+  if (isScaled() && (w() > 0) && (h() > 0) && !viewArea.is_empty()) {
     cursorVpSize = {w(), h()};
-    cursorFbSize = {frameBuffer->width(), frameBuffer->height()};
+    cursorAreaSize = viewArea.dimensions();
   }
 
   width = cc->server.cursor().width();
@@ -275,9 +284,9 @@ void Viewport::setCursor()
       int64_t hotX, hotY;
 
       scaledWidth = ((int64_t)width * cursorVpSize.x +
-                     cursorFbSize.x / 2) / cursorFbSize.x;
+                     cursorAreaSize.x / 2) / cursorAreaSize.x;
       scaledHeight = ((int64_t)height * cursorVpSize.y +
-                      cursorFbSize.y / 2) / cursorFbSize.y;
+                      cursorAreaSize.y / 2) / cursorAreaSize.y;
 
       // Systems have limits on cursor sizes, so keep a much enlarged
       // cursor sane, without changing its shape
@@ -486,11 +495,16 @@ void Viewport::draw(Surface* dst)
     return;
 
   if (isScaled()) {
-    frameBuffer->drawScaled(dst, x(), y(), w(), h(), X, Y, W, H);
+    core::Rect r;
+
+    r = scaledFramebufferRect();
+    frameBuffer->drawScaled(dst, r.tl.x, r.tl.y, r.width(), r.height(),
+                            X, Y, W, H);
     return;
   }
 
-  frameBuffer->draw(dst, X - x(), Y - y(), X, Y, W, H);
+  frameBuffer->draw(dst, X - x() + viewArea.tl.x, Y - y() + viewArea.tl.y,
+                    X, Y, W, H);
 }
 
 
@@ -504,47 +518,108 @@ void Viewport::draw()
     return;
 
   if (isScaled()) {
-    frameBuffer->drawScaled(x(), y(), w(), h(), X, Y, W, H);
+    core::Rect r;
+
+    r = scaledFramebufferRect();
+    frameBuffer->drawScaled(r.tl.x, r.tl.y, r.width(), r.height(),
+                            X, Y, W, H);
     return;
   }
 
-  frameBuffer->draw(X - x(), Y - y(), X, Y, W, H);
+  frameBuffer->draw(X - x() + viewArea.tl.x, Y - y() + viewArea.tl.y,
+                    X, Y, W, H);
 }
 
 
 void Viewport::resize(int x, int y, int w, int h)
 {
-  core::Point vpSize, fbSize;
+  core::Point vpSize, areaSize;
 
   // The size of the widget is independent of the size of the
-  // framebuffer, see setFramebufferSize()
+  // framebuffer, see setFramebufferSize() and setViewArea()
   Fl_Widget::resize(x, y, w, h);
 
   // The cursor image is scaled like the picture, so it needs to be
   // redone when that scale changes. Changes to the framebuffer size
-  // are also caught here, as the window always sizes us after those.
-  if (isScaled() && (w > 0) && (h > 0) &&
-      (frameBuffer->width() > 0) && (frameBuffer->height() > 0)) {
+  // and the view area are also caught here, as the window always sizes
+  // us after those.
+  if (isScaled() && (w > 0) && (h > 0) && !viewArea.is_empty()) {
     vpSize = {w, h};
-    fbSize = {frameBuffer->width(), frameBuffer->height()};
+    areaSize = viewArea.dimensions();
   }
 
-  if ((vpSize != cursorVpSize) || (fbSize != cursorFbSize))
+  if ((vpSize != cursorVpSize) || (areaSize != cursorAreaSize))
     setCursor();
 }
 
 
 void Viewport::setFramebufferSize(int w, int h)
 {
+  bool everything;
+
   if ((w == frameBuffer->width()) && (h == frameBuffer->height()))
     return;
 
   vlog.debug("Resizing framebuffer from %dx%d to %dx%d",
              frameBuffer->width(), frameBuffer->height(), w, h);
 
+  everything = showsEverything();
+
   frameBuffer = new PlatformPixelBuffer(w, h);
   assert(frameBuffer);
   cc->setFramebuffer(frameBuffer);
+
+  // Everything is still everything, and anything else has to stay
+  // inside the framebuffer
+  if (everything)
+    viewArea.setXYWH(0, 0, w, h);
+  else
+    setViewArea(viewArea);
+}
+
+
+void Viewport::setViewArea(const core::Rect& area)
+{
+  core::Rect all;
+
+  all.setXYWH(0, 0, frameBuffer->width(), frameBuffer->height());
+
+  viewArea = area.intersect(all);
+  if (viewArea.is_empty())
+    viewArea = all;
+}
+
+
+core::Rect Viewport::getViewArea()
+{
+  return viewArea;
+}
+
+
+bool Viewport::showsEverything()
+{
+  return (viewArea.tl.x == 0) && (viewArea.tl.y == 0) &&
+         (viewArea.width() == frameBuffer->width()) &&
+         (viewArea.height() == frameBuffer->height());
+}
+
+
+core::Point Viewport::toWidget(const core::Point& fbPos)
+{
+  core::Point pos;
+
+  pos = fbPos;
+  if (pos.x < viewArea.tl.x)
+    pos.x = viewArea.tl.x;
+  if (pos.x > viewArea.br.x - 1)
+    pos.x = viewArea.br.x - 1;
+  if (pos.y < viewArea.tl.y)
+    pos.y = viewArea.tl.y;
+  if (pos.y > viewArea.br.y - 1)
+    pos.y = viewArea.br.y - 1;
+
+  return scaling::toViewport(pos.subtract(viewArea.tl),
+                             {w(), h()}, viewArea.dimensions());
 }
 
 
@@ -562,7 +637,38 @@ int Viewport::framebufferHeight()
 
 bool Viewport::isScaled()
 {
-  return (w() != frameBuffer->width()) || (h() != frameBuffer->height());
+  return (w() != viewArea.width()) || (h() != viewArea.height());
+}
+
+
+core::Rect Viewport::scaledFramebufferRect()
+{
+  int64_t areaW, areaH;
+  int64_t dstX, dstY, dstW, dstH;
+  core::Rect r;
+
+  // drawScaled() always maps the whole framebuffer, so it is given a
+  // rectangle that is larger than the widget by as much as the
+  // framebuffer is larger than the view area, and placed so that the
+  // view area ends up on the widget. Everything is rounded to the
+  // nearest pixel.
+
+  areaW = viewArea.width();
+  areaH = viewArea.height();
+
+  dstW = (frameBuffer->width() * (int64_t)w() + areaW / 2) / areaW;
+  dstH = (frameBuffer->height() * (int64_t)h() + areaH / 2) / areaH;
+  dstX = x() - (viewArea.tl.x * (int64_t)w() + areaW / 2) / areaW;
+  dstY = y() - (viewArea.tl.y * (int64_t)h() + areaH / 2) / areaH;
+
+  if (dstW < 1)
+    dstW = 1;
+  if (dstH < 1)
+    dstH = 1;
+
+  r.setXYWH((int)dstX, (int)dstY, (int)dstW, (int)dstH);
+
+  return r;
 }
 
 
@@ -803,18 +909,32 @@ void Viewport::flushPendingClipboard()
 void Viewport::handlePointerEvent(const core::Point& pos,
                                   uint16_t buttonMask)
 {
+  core::Point areaPos;
+
   // pos is relative to the widget, but everything from here on
   // (button emulation, rate limiting, the server) wants framebuffer
-  // coordinates
-  if (isScaled()) {
-    filterPointerEvent(scaling::toFramebuffer(pos, {w(), h()},
-                                              {frameBuffer->width(),
-                                               frameBuffer->height()}),
-                       buttonMask);
-    return;
+  // coordinates. The widget shows the view area, which starts
+  // somewhere inside the framebuffer.
+  if (isScaled())
+    areaPos = scaling::toFramebuffer(pos, {w(), h()},
+                                     viewArea.dimensions());
+  else
+    areaPos = pos;
+
+  // A position outside the widget (a drag that went too far) must not
+  // end up on a part of the framebuffer that we aren't showing
+  if (!showsEverything()) {
+    if (areaPos.x < 0)
+      areaPos.x = 0;
+    if (areaPos.x > viewArea.width() - 1)
+      areaPos.x = viewArea.width() - 1;
+    if (areaPos.y < 0)
+      areaPos.y = 0;
+    if (areaPos.y > viewArea.height() - 1)
+      areaPos.y = viewArea.height() - 1;
   }
 
-  filterPointerEvent(pos, buttonMask);
+  filterPointerEvent(areaPos.translate(viewArea.tl), buttonMask);
 }
 
 
@@ -1098,6 +1218,7 @@ void Viewport::initContextMenu()
   fltk_menu_add(contextMenu, C_("ContextMenu|", "Resize &window to session"),
                 0, nullptr, (void*)ID_RESIZE,
                 (window()->fullscreen_active()?FL_MENU_INACTIVE:0));
+  initDisplayMenu();
   fltk_menu_add(contextMenu, C_("ContextMenu|", "Scale to &fit window"),
                 0, nullptr, (void*)ID_SCALE,
                 FL_MENU_TOGGLE | (scaleToFit?FL_MENU_VALUE:0) |
@@ -1123,11 +1244,77 @@ void Viewport::initContextMenu()
   fltk_menu_add(contextMenu, C_("ContextMenu|", "About &TigerVNC..."),
                 0, nullptr, (void*)ID_ABOUT, 0);
 }
+
+// The entries for choosing which of the server's displays to show.
+// There is nothing to choose with a single display, but there has to
+// be a way back to everything if something else is set anyway.
+void Viewport::initDisplayMenu()
+{
+  const rfb::ScreenSet& layout = cc->server.screenLayout();
+  const char* choice = remoteDisplay;
+  std::string group;
+  long current;
+  char* end;
+  int n;
+
+  if ((layout.num_screens() <= 1) && (strcasecmp(choice, "all") == 0))
+    return;
+
+  // Which entry is the current choice? None of them for an area given
+  // by hand, or a display that doesn't exist.
+  if (strcasecmp(choice, "all") == 0) {
+    current = 0;
+  } else if (strcasecmp(choice, "primary") == 0) {
+    // The display at the origin, or else the first one
+    current = (layout.num_screens() > 0) ? 1 : -1;
+    n = 1;
+    for (const rfb::Screen& screen : layout) {
+      if ((screen.dimensions.tl.x == 0) && (screen.dimensions.tl.y == 0)) {
+        current = n;
+        break;
+      }
+      n++;
+    }
+  } else {
+    current = strtol(choice, &end, 10);
+    if ((end == choice) || (*end != '\0') || (current < 1))
+      current = -1;
+  }
+
+  group = fltk_menu_escape(C_("ContextMenu|", "Re&mote displays")) + "/";
+
+  contextMenu->add((group + fltk_menu_escape(C_("ContextMenu|",
+                                                "&All displays"))).c_str(),
+                   0, nullptr, (void*)ID_DISPLAY_ALL,
+                   FL_MENU_RADIO | ((current == 0)?FL_MENU_VALUE:0));
+
+  if (layout.num_screens() > 1) {
+    n = 1;
+    for (const rfb::Screen& screen : layout) {
+      std::string label;
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-nonliteral"
+
+      label = core::format(C_("ContextMenu|", "Display %d (%dx%d)"), n,
+                           screen.dimensions.width(),
+                           screen.dimensions.height());
+
+#pragma GCC diagnostic pop
+
+      contextMenu->add((group + fltk_menu_escape(label)).c_str(),
+                       0, nullptr, (void*)(intptr_t)(ID_DISPLAY_FIRST + n - 1),
+                       FL_MENU_RADIO | ((current == n)?FL_MENU_VALUE:0));
+      n++;
+    }
+  }
+}
 #pragma GCC diagnostic pop
 
 void Viewport::popupContextMenu()
 {
   const Fl_Menu_Item *m;
+  int id;
 
   // Make sure the menu is reset to its initial state between goes or
   // it will start up highlighting the previously selected entry.
@@ -1155,6 +1342,20 @@ void Viewport::popupContextMenu()
   if (m == nullptr)
     return;
 
+  // The title of a submenu is not a choice, and would otherwise be
+  // mistaken for the first entry
+  if (m->submenu())
+    return;
+
+  // One of the remote displays?
+  id = (int)m->argument();
+  if (id >= (int)ID_DISPLAY_FIRST) {
+    remoteDisplay.setParam(core::format("%d", id - (int)ID_DISPLAY_FIRST +
+                                              1).c_str());
+    ((DesktopWindow*)window())->updateScaling();
+    return;
+  }
+
   switch (m->argument()) {
   case ID_DISCONNECT:
     disconnect();
@@ -1177,7 +1378,11 @@ void Viewport::popupContextMenu()
   case ID_RESIZE:
     if (window()->fullscreen_active())
       break;
-    window()->size(frameBuffer->width(), frameBuffer->height());
+    window()->size(viewArea.width(), viewArea.height());
+    break;
+  case ID_DISPLAY_ALL:
+    remoteDisplay.setParam("all");
+    ((DesktopWindow*)window())->updateScaling();
     break;
   case ID_SCALE:
     scaleToFit.setParam(!scaleToFit);

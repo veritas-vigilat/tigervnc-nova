@@ -312,6 +312,21 @@ the aspect ratio. The remote desktop is scaled both up and down as needed.
 While this option is enabled, \fB\-RemoteResize\fP is ignored. Default is off.
 .
 .TP
+.B \-RemoteDisplay \fIdisplay\fP
+Select which remote display or area of the remote framebuffer to show.
+Accepted values are \fBall\fP (the whole framebuffer, e.g.
+\fB\-RemoteDisplay=all\fP), \fBprimary\fP (the screen at the framebuffer origin
+in the server's layout, or its first screen, e.g.
+\fB\-RemoteDisplay=primary\fP), a 1-based display number \fIN\fP (e.g.
+\fB\-RemoteDisplay=2\fP) referring to the order in which the server reports its
+displays, or a geometry \fIwidth\fPx\fIheight\fP+\fIx\fP+\fIy\fP (e.g.
+\fB\-RemoteDisplay=1920x1080+1920+0\fP). Servers that do not report a screen
+layout (such as macOS Screen Sharing, as far as known) require the geometry
+form. The remote desktop size is not changed; \fB\-RemoteResize\fP is ignored
+while an area is selected. Any invalid value or unavailable display falls back
+to \fBall\fP. Default is "all".
+.
+.TP
 .B \-SecurityTypes \fIsec-types\fP
 Specify which security schemes to attempt to use when authenticating with
 the server.  Valid values are a comma separated list of \fBNone\fP,

@@ -65,6 +65,7 @@
 #include <FL/Fl_Return_Button.H>
 #include <FL/Fl_Round_Button.H>
 #include <FL/Fl_Toggle_Button.H>
+#include <FL/Fl_Input.H>
 #include <FL/Fl_Int_Input.H>
 #include <FL/Fl_Choice.H>
 
@@ -72,8 +73,34 @@ std::map<OptionsCallback*, void*> OptionsDialog::callbacks;
 
 static std::set<OptionsDialog *> instances;
 
+static bool matchKeyword(const char *str, const char *keyword)
+{
+  if (str == nullptr)
+    return false;
+
+  while (*str == ' ' || *str == '\t' || *str == '\r' ||
+         *str == '\n' || *str == '\v' || *str == '\f')
+    str++;
+
+  while (*keyword != '\0') {
+    char c = *str;
+    if (c >= 'A' && c <= 'Z')
+      c = static_cast<char>(c - 'A' + 'a');
+    if (c != *keyword)
+      return false;
+    str++;
+    keyword++;
+  }
+
+  while (*str == ' ' || *str == '\t' || *str == '\r' ||
+         *str == '\n' || *str == '\v' || *str == '\f')
+    str++;
+
+  return *str == '\0';
+}
+
 OptionsDialog::OptionsDialog()
-  : Fl_Window(580, 420, _("TigerVNC options"))
+  : Fl_Window(580, 470, _("TigerVNC options"))
 {
   int x, y;
   Fl_Navigation *navigation;
@@ -361,6 +388,20 @@ void OptionsDialog::loadOptions(void)
 
   scaleToFitCheckbox->value(scaleToFit);
 
+  const char *disp = remoteDisplay;
+  if (matchKeyword(disp, "") || matchKeyword(disp, "all")) {
+    remoteDisplayChoice->value(0);
+    remoteDisplayInput->value("");
+  } else if (matchKeyword(disp, "primary")) {
+    remoteDisplayChoice->value(1);
+    remoteDisplayInput->value("");
+  } else {
+    remoteDisplayChoice->value(2);
+    remoteDisplayInput->value(disp);
+  }
+
+  handleRemoteDisplay(remoteDisplayChoice, this);
+
   /* Misc. */
   sharedCheckbox->value(shared);
   reconnectCheckbox->value(reconnectOnError);
@@ -520,6 +561,18 @@ void OptionsDialog::storeOptions(void)
   fullScreenSelectedMonitors.setMonitors(monitorArrangement->value());
 
   scaleToFit.setParam(scaleToFitCheckbox->value());
+
+  if (remoteDisplayChoice->value() == 1) {
+    remoteDisplay.setParam("primary");
+  } else if (remoteDisplayChoice->value() == 2) {
+    const char *disp = remoteDisplayInput->value();
+    if (disp == nullptr || matchKeyword(disp, ""))
+      remoteDisplay.setParam("all");
+    else
+      remoteDisplay.setParam(disp);
+  } else {
+    remoteDisplay.setParam("all");
+  }
 
   /* Misc. */
   shared.setParam(sharedCheckbox->value());
@@ -1180,8 +1233,8 @@ void OptionsDialog::createDisplayPage(int tx, int ty, int tw, int th)
 
     monitorArrangement = new Fl_Monitor_Arrangement(
                               tx + INDENT, ty,
-                              width - INDENT, 120);
-    ty += 120 + INNER_MARGIN;
+                              width - INDENT, 100);
+    ty += 100 + INNER_MARGIN;
 
     bool supportsMultihead;
 
@@ -1245,6 +1298,26 @@ void OptionsDialog::createDisplayPage(int tx, int ty, int tw, int th)
                                                     CHECK_HEIGHT,
                                                     _("Scale remote session to fit the window")));
   ty += CHECK_HEIGHT + INNER_MARGIN;
+
+  remoteDisplayChoice = new Fl_Choice(LBLLEFT(tx, ty, 150, CHOICE_HEIGHT,
+                                              _("Remote displays")));
+  fltk_menu_add(remoteDisplayChoice, _("All displays"), 0, nullptr, nullptr, 0);
+  fltk_menu_add(remoteDisplayChoice, _("Primary display"), 0, nullptr, nullptr, 0);
+  fltk_menu_add(remoteDisplayChoice, _("Custom area"), 0, nullptr, nullptr, 0);
+  fltk_adjust_choice(remoteDisplayChoice);
+  remoteDisplayChoice->callback(handleRemoteDisplay, this);
+  ty += CHOICE_HEIGHT + TIGHT_MARGIN;
+
+  int inputX = remoteDisplayChoice->x();
+  int inputW = orig_tx + width - inputX - gui_str_len("WxH+X+Y") - INNER_MARGIN;
+  if (inputW < 100)
+    inputW = 100;
+  remoteDisplayInput = new Fl_Input(inputX, ty, inputW, INPUT_HEIGHT,
+                                    "WxH+X+Y");
+  remoteDisplayInput->align(FL_ALIGN_RIGHT);
+  remoteDisplayInput->tooltip(_("Area to show as WxH+X+Y (e.g. 1920x1080+0+0), "
+                                "or a 1-based display number"));
+  ty += INPUT_HEIGHT + INNER_MARGIN;
 
   group->end();
 }
@@ -1435,6 +1508,17 @@ void OptionsDialog::handleFullScreenMode(Fl_Widget* /*widget*/, void *data)
     dialog->monitorArrangement->activate();
   } else {
     dialog->monitorArrangement->deactivate();
+  }
+}
+
+void OptionsDialog::handleRemoteDisplay(Fl_Widget* /*widget*/, void *data)
+{
+  OptionsDialog *dialog = (OptionsDialog*)data;
+
+  if (dialog->remoteDisplayChoice->value() == 2) {
+    dialog->remoteDisplayInput->activate();
+  } else {
+    dialog->remoteDisplayInput->deactivate();
   }
 }
 

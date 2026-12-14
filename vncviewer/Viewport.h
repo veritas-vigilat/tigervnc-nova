@@ -43,11 +43,22 @@ public:
   Viewport(int w, int h, CConn* cc_);
   ~Viewport();
 
-  // Size of the remote framebuffer. This can differ from the size of
-  // the widget, in which case the framebuffer is drawn scaled.
+  // Size of the remote framebuffer
   void setFramebufferSize(int w, int h);
   int framebufferWidth();
   int framebufferHeight();
+
+  // The part of the framebuffer that is shown, which is all of it
+  // unless something else is set. This can differ in size from the
+  // widget, in which case it is drawn scaled. An area is clipped to
+  // the framebuffer, and one that ends up empty means all of it.
+  void setViewArea(const core::Rect& area);
+  core::Rect getViewArea();
+  bool showsEverything();
+
+  // The position in the widget that shows a framebuffer position. One
+  // outside the view area gives the nearest edge of the widget.
+  core::Point toWidget(const core::Point& fbPos);
 
   // Flush updates to screen
   void updateWindow();
@@ -90,8 +101,12 @@ private:
   void handlePointerEvent(const core::Point& pos, uint16_t buttonMask);
   static void handlePointerTimeout(void *data);
 
-  // Is the framebuffer drawn at a different size than its own?
+  // Is the view area drawn at a different size than its own?
   bool isScaled();
+
+  // Where the whole framebuffer has to be drawn, scaled, for the view
+  // area to cover the widget
+  core::Rect scaledFramebufferRect();
 
   void resetKeyboard();
 
@@ -107,6 +122,7 @@ private:
   void pushLEDState();
 
   void initContextMenu();
+  void initDisplayMenu();
   void popupContextMenu();
 
   static void handleOptions(void *data);
@@ -115,6 +131,7 @@ private:
   CConn* cc;
 
   PlatformPixelBuffer* frameBuffer;
+  core::Rect viewArea;
 
   core::Point lastPointerPos;
   uint16_t lastButtonMask;
@@ -141,8 +158,8 @@ private:
   bool cursorIsBlank;
 
   // The scale the cursor image was made for: the widget and the
-  // framebuffer size, or both zero when it was made unscaled
-  core::Point cursorVpSize, cursorFbSize;
+  // view area size, or both zero when it was made unscaled
+  core::Point cursorVpSize, cursorAreaSize;
 };
 
 #endif

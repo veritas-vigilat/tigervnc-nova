@@ -22,6 +22,7 @@
 #endif
 
 #include <algorithm>
+#include <vector>
 
 #include <assert.h>
 #include <stdio.h>
@@ -101,6 +102,12 @@ DesktopWindow::DesktopWindow(int w, int h, CConn* cc_)
   resizable(group);
 
   viewport = new Viewport(w, h, cc);
+
+  // The window starts out at the size of what is shown, which might
+  // only be a part of the remote session
+  updateViewArea();
+  w = viewport->getViewArea().width();
+  h = viewport->getViewArea().height();
 
   // Position will be adjusted later
   hscroll = new Fl_Scrollbar(0, 0, 0, 0);
@@ -352,11 +359,39 @@ void DesktopWindow::updateWindow()
 
 void DesktopWindow::resizeFramebuffer(int new_w, int new_h)
 {
-  bool maximized;
+  bool sizeChanged, follow;
 
-  if ((new_w == viewport->framebufferWidth()) &&
-      (new_h == viewport->framebufferHeight()))
+  sizeChanged = (new_w != viewport->framebufferWidth()) ||
+                (new_h != viewport->framebufferHeight());
+
+  // If we're letting the viewport match the window perfectly, then
+  // keep things that way for the new size, otherwise just keep things
+  // like they are. This has to be checked before anything changes.
+  follow = windowFollowsViewport();
+
+  if (sizeChanged)
+    viewport->setFramebufferSize(new_w, new_h);
+
+  // We are also called when just the screen layout has changed, which
+  // can move the area we are showing
+  if (!updateViewArea() && !sizeChanged)
     return;
+
+  if (follow)
+    size(viewport->getViewArea().width(), viewport->getViewArea().height());
+
+  // This also gives the viewport its new size
+  repositionWidgets();
+
+  // A different part of the remote session might be showing now
+  if (!sizeChanged || !viewport->showsEverything())
+    damage(FL_DAMAGE_ALL);
+}
+
+
+bool DesktopWindow::windowFollowsViewport()
+{
+  bool maximized;
 
   maximized = false;
 
@@ -371,20 +406,35 @@ void DesktopWindow::resizeFramebuffer(int new_w, int new_h)
     maximized = true;
 #endif
 
-  // If we're letting the viewport match the window perfectly, then
-  // keep things that way for the new size, otherwise just keep things
-  // like they are. When scaling, the window size is the user's choice
-  // and the viewport is simply fitted to it again.
+  // When scaling, the window size is the user's choice and the
+  // viewport is simply fitted to it again
   if (!scaleToFit && !fullscreen_active() && !maximized && !pendingRemoteResize &&
       !Fl::has_timeout(handleResizeTimeout, this)) {
     if ((w() == viewport->w()) && (h() == viewport->h()))
-      size(new_w, new_h);
+      return true;
   }
 
-  viewport->setFramebufferSize(new_w, new_h);
+  return false;
+}
 
-  // This also gives the viewport its new size
-  repositionWidgets();
+
+bool DesktopWindow::updateViewArea()
+{
+  std::vector<core::Rect> screens;
+  core::Rect old;
+
+  for (const rfb::Screen& screen : cc->server.screenLayout())
+    screens.push_back(screen.dimensions);
+
+  old = viewport->getViewArea();
+
+  viewport->setViewArea(scaling::selectArea(remoteDisplay,
+                                            {viewport->framebufferWidth(),
+                                             viewport->framebufferHeight()},
+                                            screens.data(),
+                                            (int)screens.size()));
+
+  return viewport->getViewArea() != old;
 }
 
 
@@ -414,10 +464,7 @@ void DesktopWindow::setCursorPos(const core::Point& pos)
   // The server gives us a framebuffer position
   core::Point vpPos;
 
-  vpPos = scaling::toViewport(pos,
-                              {viewport->w(), viewport->h()},
-                              {viewport->framebufferWidth(),
-                               viewport->framebufferHeight()});
+  vpPos = viewport->toWidget(pos);
 
 #if defined(WIN32)
   SetCursorPos(vpPos.x + x_root() + viewport->x(),
@@ -1297,6 +1344,11 @@ void DesktopWindow::remoteResize()
   if (scaleToFit)
     return;
 
+  // Nor does our size say anything about what the remote size should
+  // be when we only show a part of it
+  if (!viewport->showsEverything())
+    return;
+
   if (!::remoteResize)
     return;
   if (!cc->server.supportsSetDesktopSize)
@@ -1494,21 +1546,21 @@ void DesktopWindow::remoteResize()
 void DesktopWindow::repositionWidgets()
 {
   int new_x, new_y;
-  core::Point fbSize, vpSize;
+  core::Point areaSize, vpSize;
 
   // Viewport size
 
-  fbSize = {viewport->framebufferWidth(), viewport->framebufferHeight()};
+  areaSize = viewport->getViewArea().dimensions();
   if (scaleToFit) {
     // Never larger than the window, so the code below will centre it
     // and there is nothing to scroll
-    vpSize = scaling::fitSize(fbSize, {w(), h()});
+    vpSize = scaling::fitSize(areaSize, {w(), h()});
   } else {
-    vpSize = fbSize;
+    vpSize = areaSize;
   }
 
   // Also when the size is the same, as this is where the viewport
-  // notices that the scale changed because of a new framebuffer size
+  // notices that the scale changed because of a new view area
   viewport->size(vpSize.x, vpSize.y);
 
   // The scale might have changed even if the viewport size didn't, and
@@ -1620,19 +1672,31 @@ void DesktopWindow::handleOptions(void *data)
 
 void DesktopWindow::updateScaling()
 {
-  if (scaleToFit == scaledToFit)
+  bool scaleChanged, areaChanged, follow;
+
+  scaleChanged = (scaleToFit != scaledToFit);
+  scaledToFit = scaleToFit;
+
+  // Has to be checked before anything changes
+  follow = windowFollowsViewport();
+
+  areaChanged = updateViewArea();
+
+  if (!scaleChanged && !areaChanged)
     return;
 
-  scaledToFit = scaleToFit;
+  if (areaChanged && follow)
+    size(viewport->getViewArea().width(), viewport->getViewArea().height());
 
   repositionWidgets();
 
   // Everything is drawn differently now
   damage(FL_DAMAGE_ALL);
 
-  // The remote size was left alone whilst we were scaling. A size
-  // requested for the start of the session no longer applies.
-  if (!scaleToFit) {
+  // The remote size was left alone whilst we were scaling or showing
+  // just a part of it. A size requested for the start of the session
+  // no longer applies.
+  if (!scaleToFit && viewport->showsEverything()) {
     sentDesktopSize = true;
     remoteResize();
   }

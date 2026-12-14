@@ -69,6 +69,15 @@ namespace scaling {
   void scaleRGBA(const uint8_t* src, int srcW, int srcH,
                  uint8_t* dst, int dstW, int dstH);
 
+  // The framebuffer area to show for a RemoteDisplay setting ("all",
+  // "primary", a 1-based screen index "N", or a geometry "WxH+X+Y").
+  // Keywords are case-insensitive and surrounding whitespace is
+  // ignored. The chosen area is intersected with the framebuffer; any
+  // invalid setting, missing screen layout, or empty intersection
+  // falls back to the full framebuffer (0, 0, fb.x, fb.y).
+  core::Rect selectArea(const char* choice, const core::Point& fb,
+                        const core::Rect* screens, int numScreens);
+
 }
 
 #endif

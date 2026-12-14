@@ -79,7 +79,8 @@ public:
 
   void fullscreen_on();
 
-  // Apply a changed scaleToFit setting
+  // Apply changed settings for what is shown and at what size
+  // (scaleToFit, remoteDisplay)
   void updateScaling();
 
   // Grab keyboard events from desktop environment
@@ -108,6 +109,13 @@ private:
   static void handleResizeTimeout(void *data);
   static void reconfigureFullscreen(void *data);
   void remoteResize();
+
+  // Is the window kept at exactly the size of the picture?
+  bool windowFollowsViewport();
+
+  // Works out which part of the framebuffer to show. Returns true if
+  // that changed.
+  bool updateViewArea();
 
   void repositionWidgets();
 

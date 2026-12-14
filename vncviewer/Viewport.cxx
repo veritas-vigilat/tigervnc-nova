@@ -96,6 +96,9 @@ static const int FAKE_KEY_CODE = 0xffff;
 
 // Largest side of a cursor image that has been scaled with the picture
 static const int maxScaledCursorSize = 256;
+// A cursor isn't shrunk with the picture to less than this on its
+// longest side, as it would be too hard to see
+static const int minScaledCursorSize = 16;
 
 Viewport::Viewport(int w, int h, CConn* cc_)
   : Fl_Widget(0, 0, w, h), cc(cc_), frameBuffer(nullptr),
@@ -268,6 +271,7 @@ void Viewport::setCursor()
     } else if (cursorVpSize.x != 0) {
       // The cursor has to follow the scale of the picture
       int64_t scaledWidth, scaledHeight;
+      int64_t minSize;
       int64_t hotX, hotY;
 
       scaledWidth = ((int64_t)width * cursorVpSize.x +
@@ -286,6 +290,22 @@ void Viewport::setCursor()
         scaledWidth = (scaledWidth * maxScaledCursorSize +
                        scaledHeight / 2) / scaledHeight;
         scaledHeight = maxScaledCursorSize;
+      }
+
+      // And keep a much shrunk cursor visible, also without changing
+      // its shape. A cursor that is tiny to begin with is left alone.
+      minSize = (width > height) ? width : height;
+      if (minSize > minScaledCursorSize)
+        minSize = minScaledCursorSize;
+
+      if ((scaledWidth < minSize) && (scaledHeight < minSize)) {
+        if (width >= height) {
+          scaledWidth = minSize;
+          scaledHeight = ((int64_t)height * minSize + width / 2) / width;
+        } else {
+          scaledHeight = minSize;
+          scaledWidth = ((int64_t)width * minSize + height / 2) / height;
+        }
       }
 
       if (scaledWidth < 1)

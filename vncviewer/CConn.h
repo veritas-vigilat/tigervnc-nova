@@ -37,7 +37,14 @@ public:
   CConn();
   ~CConn();
 
-  void connect(const char* vncServerName, network::Socket* sock=nullptr);
+  void connect(const char* vncServerName, network::Socket* sock=nullptr,
+               bool viaTunnel=false);
+
+  static std::string credentialHostKey(const std::string& host, int port);
+  static std::string credentialKey(const std::string& host, int port,
+                                   int secType);
+  static std::string credentialKeyForServer(const char* vncServerName);
+  static void removeCredentialsForServer(const char* vncServerName);
 
   std::string connectionInfo();
 
@@ -98,6 +105,10 @@ private:
   void updateQualityLevel();
   void updatePixelFormat();
 
+  std::string currentCredentialKey() const;
+  void clearPendingCredentials();
+  void discardStoredCredentials();
+
   static void handleOptions(void *data);
 
   static void handleUpdateTimeout(void *data);
@@ -121,8 +132,18 @@ private:
   size_t updateStartPos;
   unsigned long long bpsEstimate;
 
+  bool viaTunnel;
+  bool triedStoredCredentials;
+  bool usedStoredCredentials;
+  bool pendingSaveCredentials;
+  std::string pendingSaveKey;
+  std::string pendingSaveUsername;
+  std::string pendingSavePassword;
+
   static std::string savedUsername;
   static std::string savedPassword;
+  static std::string rejectedCredentialKey;
+  static std::string unconfirmedCredentialKey;
 };
 
 #endif

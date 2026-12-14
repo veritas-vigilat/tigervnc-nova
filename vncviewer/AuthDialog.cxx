@@ -38,6 +38,7 @@
 #include "fltk/layout.h"
 
 #include "AuthDialog.h"
+#include "CredentialStore.h"
 #include "parameters.h"
 
 /* xpm:s predate const, so they have invalid definitions */
@@ -50,7 +51,8 @@
 static Fl_Pixmap secure_icon(secure);
 static Fl_Pixmap insecure_icon(insecure);
 
-AuthDialog::AuthDialog(bool secure_, bool needsUser, bool needsPassword)
+AuthDialog::AuthDialog(bool secure_, bool needsUser, bool needsPassword,
+                       bool allowSave)
   : Fl_Window(410, 0, _("VNC authentication"))
 {
   int x, y;
@@ -114,9 +116,23 @@ AuthDialog::AuthDialog(bool secure_, bool needsUser, bool needsPassword)
     } else {
       keepPasswdCheckbox = nullptr;
     }
+
+    if (allowSave && credentials::available()) {
+      const char* saveLabel = needsUser ?
+        _("Save user name and password") :
+        _("Save password");
+      savePasswdCheckbox = new Fl_Check_Button(LBLRIGHT(x, y,
+                                                        CHECK_MIN_WIDTH,
+                                                        CHECK_HEIGHT,
+                                                        saveLabel));
+      y += CHECK_HEIGHT + INNER_MARGIN;
+    } else {
+      savePasswdCheckbox = nullptr;
+    }
   } else {
     passwd = nullptr;
     keepPasswdCheckbox = nullptr;
+    savePasswdCheckbox = nullptr;
   }
 
   x = w() - OUTER_MARGIN;
@@ -170,6 +186,13 @@ bool AuthDialog::getKeepPassword()
 {
   if (keepPasswdCheckbox)
     return keepPasswdCheckbox->value();
+  return false;
+}
+
+bool AuthDialog::getSavePassword()
+{
+  if (savePasswdCheckbox)
+    return savePasswdCheckbox->value();
   return false;
 }
 

@@ -159,7 +159,8 @@ void about_vncviewer()
   fl_message("%s", about_text());
 }
 
-static void mainloop(const char* vncserver, network::Socket* sock)
+static void mainloop(const char* vncserver, network::Socket* sock,
+                     bool viaTunnel)
 {
   while (true) {
     CConn *cc;
@@ -167,7 +168,7 @@ static void mainloop(const char* vncserver, network::Socket* sock)
     exitMainloop = false;
 
     cc = new CConn();
-    cc->connect(vncserver, sock);
+    cc->connect(vncserver, sock, viaTunnel);
 
     while (!exitMainloop) {
       int next_timer;
@@ -663,6 +664,7 @@ int main(int argc, char** argv)
   create_base_dirs();
 
   network::Socket* sock = nullptr;
+  bool viaTunnel = false;
 
 #ifndef WIN32
   /* Specifying -via and -listen together is nonsense */
@@ -734,6 +736,7 @@ int main(int argc, char** argv)
     if (strlen(via) > 0) {
       try {
         mktunnel();
+        viaTunnel = true;
       } catch (std::exception& e) {
         vlog.error("%s", e.what());
         abort_vncviewer(_("Failure setting up encrypted tunnel:\n\n%s"), e.what());
@@ -743,7 +746,7 @@ int main(int argc, char** argv)
   }
 
   inMainloop = true;
-  mainloop(vncServerName.c_str(), sock);
+  mainloop(vncServerName.c_str(), sock, viaTunnel);
   inMainloop = false;
 
   return 0;

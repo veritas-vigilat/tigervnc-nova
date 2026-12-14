@@ -23,6 +23,8 @@
 #endif
 
 #include <assert.h>
+#include <cctype>
+#include <string.h>
 #ifndef _WIN32
 #include <unistd.h>
 #endif
@@ -64,6 +66,7 @@
 #include "AudioOutput.h"
 #include "AuthDialog.h"
 #include "CConn.h"
+#include "CredentialStore.h"
 #include "OptionsDialog.h"
 #include "DesktopWindow.h"
 #include "PlatformPixelBuffer.h"
@@ -72,8 +75,20 @@
 
 std::string CConn::savedUsername;
 std::string CConn::savedPassword;
+std::string CConn::rejectedCredentialKey;
+std::string CConn::unconfirmedCredentialKey;
 
 static core::LogWriter vlog("CConn");
+
+static void wipeString(std::string& s)
+{
+  if (!s.empty()) {
+    volatile char* p = &s[0];
+    for (size_t i = 0; i < s.size(); i++)
+      p[i] = 0;
+  }
+  s.clear();
+}
 
 // 8 colours (1 bit per component)
 static const rfb::PixelFormat verylowColourPF(8, 3,false, true,
@@ -93,7 +108,10 @@ CConn::CConn()
     msgTimer(this, &CConn::processNextMsg), desktop(nullptr),
     audioOutput(nullptr),
     updateCount(0), pixelCount(0),
-    lastServerEncoding((unsigned int)-1), bpsEstimate(20000000)
+    lastServerEncoding((unsigned int)-1), bpsEstimate(20000000),
+    viaTunnel(false),
+    triedStoredCredentials(false), usedStoredCredentials(false),
+    pendingSaveCredentials(false)
 {
   setShared(::shared);
 
@@ -122,6 +140,7 @@ CConn::CConn()
 
 CConn::~CConn()
 {
+  clearPendingCredentials();
   close();
 
   OptionsDialog::removeCallback(handleOptions);
@@ -171,8 +190,10 @@ CConn::~CConn()
   }
 }
 
-void CConn::connect(const char* vncServerName, network::Socket* socket)
+void CConn::connect(const char* vncServerName, network::Socket* socket,
+                    bool viaTunnel_)
 {
+  viaTunnel = viaTunnel_;
   sock = socket;
   if(sock == nullptr) {
     try {
@@ -204,6 +225,89 @@ void CConn::connect(const char* vncServerName, network::Socket* socket)
   setStreams(&sock->inStream(), &sock->outStream());
 
   initialiseProtocol();
+}
+
+std::string CConn::credentialHostKey(const std::string& host, int port)
+{
+  if (host.empty() || port <= 0)
+    return "";
+
+#ifndef WIN32
+  if (host.find('/') != std::string::npos)
+    return "";
+#endif
+
+  std::string lowerHost = host;
+  for (size_t i = 0; i < lowerHost.size(); i++)
+    lowerHost[i] = static_cast<char>(
+      std::tolower(static_cast<unsigned char>(lowerHost[i])));
+
+  if (lowerHost.find(':') != std::string::npos)
+    return core::format("[%s]:%d", lowerHost.c_str(), port);
+
+  return core::format("%s:%d", lowerHost.c_str(), port);
+}
+
+std::string CConn::credentialKey(const std::string& host, int port,
+                                 int secType)
+{
+  if (secType == rfb::secTypeInvalid || secType == rfb::secTypeVeNCrypt)
+    return "";
+
+  std::string base = credentialHostKey(host, port);
+  if (base.empty())
+    return "";
+
+  return core::format("%s;sec=%d", base.c_str(), secType);
+}
+
+std::string CConn::credentialKeyForServer(const char* vncServerName)
+{
+  if (vncServerName == nullptr || vncServerName[0] == '\0')
+    return "";
+
+#ifndef WIN32
+  if (strchr(vncServerName, '/') != nullptr)
+    return "";
+#endif
+
+  std::string host;
+  int port;
+  try {
+    network::getHostAndPort(vncServerName, &host, &port);
+  } catch (std::exception&) {
+    return "";
+  }
+
+  return credentialHostKey(host, port);
+}
+
+void CConn::removeCredentialsForServer(const char* vncServerName)
+{
+  if (!credentials::available())
+    return;
+
+  std::string base = credentialKeyForServer(vncServerName);
+  if (base.empty())
+    return;
+
+  static const int knownSecTypes[] = {
+    rfb::secTypeVncAuth,
+    rfb::secTypeRA2,
+    rfb::secTypeRA2ne,
+    rfb::secTypeDH,
+    rfb::secTypeMSLogonII,
+    rfb::secTypeRA256,
+    rfb::secTypeRAne256,
+    rfb::secTypePlain,
+    rfb::secTypeTLSVnc,
+    rfb::secTypeTLSPlain,
+    rfb::secTypeX509Vnc,
+    rfb::secTypeX509Plain,
+  };
+
+  for (int secType : knownSecTypes)
+    credentials::remove(core::format("%s;sec=%d", base.c_str(), secType));
 }
 
 std::string CConn::connectionInfo()
@@ -301,6 +405,9 @@ void CConn::processNextMsg(core::Timer*)
 
     again = processMsg();
   } catch (rdr::end_of_stream& e) {
+    if (usedStoredCredentials && state() == RFBSTATE_SECURITY_REASON)
+      discardStoredCredentials();
+    clearPendingCredentials();
     vlog.info("%s", e.what());
     if (!desktop) {
       vlog.error(_("The connection was dropped by the server before "
@@ -311,15 +418,20 @@ void CConn::processNextMsg(core::Timer*)
       disconnect();
     }
   } catch (rfb::auth_cancelled& e) {
+    clearPendingCredentials();
     vlog.info("%s", e.what());
     disconnect();
   } catch (rfb::auth_error& e) {
-    savedUsername.clear();
-    savedPassword.clear();
+    wipeString(savedUsername);
+    wipeString(savedPassword);
+    if (usedStoredCredentials)
+      discardStoredCredentials();
+    clearPendingCredentials();
     vlog.error(_("Authentication failed: %s"), e.what());
     abort_connection(_("Authentication with %s failed. Reason "
                        "given by the server:\n\n%s"), getServerName(), e.what());
   } catch (std::exception& e) {
+    clearPendingCredentials();
     vlog.error("%s", e.what());
     abort_connection_unexpected(getServerName(), e);
   }
@@ -393,7 +505,48 @@ void CConn::getUserPasswd(std::string *user, std::string *password)
     return;
   }
 
-  AuthDialog d(isSecure(), user != nullptr, password != nullptr);
+  std::string key = currentCredentialKey();
+  std::string hostKey = viaTunnel ? "" : credentialHostKey(serverHost, serverPort);
+
+  if (credentials::available() && !triedStoredCredentials &&
+      !key.empty() && (key != rejectedCredentialKey) &&
+      (key != unconfirmedCredentialKey)) {
+    std::string storedUser;
+    std::string storedPassword;
+
+    triedStoredCredentials = true;
+
+    if (credentials::load(key, &storedUser, &storedPassword)) {
+      if (user) {
+        if (!storedUser.empty()) {
+          *user = storedUser;
+          *password = storedPassword;
+          usedStoredCredentials = true;
+          unconfirmedCredentialKey = key;
+          vlog.info(_("Using stored credentials for %s"), hostKey.c_str());
+          wipeString(storedUser);
+          wipeString(storedPassword);
+          return;
+        }
+      } else {
+        *password = storedPassword;
+        usedStoredCredentials = true;
+        unconfirmedCredentialKey = key;
+        vlog.info(_("Using stored credentials for %s"), hostKey.c_str());
+        wipeString(storedUser);
+        wipeString(storedPassword);
+        return;
+      }
+    }
+
+    wipeString(storedUser);
+    wipeString(storedPassword);
+  }
+
+  usedStoredCredentials = false;
+
+  AuthDialog d(isSecure(), user != nullptr, password != nullptr,
+               !key.empty());
   d.show();
   while (d.shown())
     Fl::wait();
@@ -410,11 +563,23 @@ void CConn::getUserPasswd(std::string *user, std::string *password)
     if (user) {
       *user = d.getUser();
       if (keepPasswd)
-        savedUsername = d.getUser();
+        savedUsername = *user;
     }
     *password = d.getPassword();
     if (keepPasswd)
-      savedPassword = d.getPassword();
+      savedPassword = *password;
+
+    if (d.getSavePassword() && !key.empty()) {
+      pendingSaveCredentials = true;
+      pendingSaveKey = key;
+      if (user)
+        pendingSaveUsername = *user;
+      else
+        pendingSaveUsername.clear();
+      pendingSavePassword = *password;
+    } else {
+      clearPendingCredentials();
+    }
   }
 
   if (ret_val != 1)
@@ -426,6 +591,33 @@ void CConn::getUserPasswd(std::string *user, std::string *password)
 // server the pixel format and encodings to use and request the first update.
 void CConn::initDone()
 {
+  std::string key = currentCredentialKey();
+
+  // Only a login that used the stored credentials tells us that
+  // they are good
+  if (usedStoredCredentials && !key.empty() &&
+      (key == unconfirmedCredentialKey))
+    unconfirmedCredentialKey.clear();
+  usedStoredCredentials = false;
+
+  if (pendingSaveCredentials) {
+    if (!pendingSaveKey.empty()) {
+      try {
+        credentials::store(pendingSaveKey, pendingSaveUsername,
+                           pendingSavePassword);
+        if (pendingSaveKey == rejectedCredentialKey)
+          rejectedCredentialKey.clear();
+        if (pendingSaveKey == unconfirmedCredentialKey)
+          unconfirmedCredentialKey.clear();
+      } catch (std::exception& e) {
+        vlog.error(_("Failed to save credentials: %s"), e.what());
+        fl_alert(_("Failed to save credentials:\n\n%s"),
+                 fltk_escape(e.what()).c_str());
+      }
+    }
+    clearPendingCredentials();
+  }
+
   desktop = new DesktopWindow(server.width(), server.height(), this);
 
   // Force a switch to the format and encoding we'd like
@@ -1043,6 +1235,34 @@ void CConn::updatePixelFormat()
     vlog.info(_("Using pixel format %s"),str);
     setPF(pf);
   }
+}
+
+std::string CConn::currentCredentialKey() const
+{
+  if (viaTunnel || csecurity == nullptr)
+    return "";
+
+  return credentialKey(serverHost, serverPort, csecurity->getType());
+}
+
+void CConn::clearPendingCredentials()
+{
+  pendingSaveCredentials = false;
+  pendingSaveKey.clear();
+  wipeString(pendingSaveUsername);
+  wipeString(pendingSavePassword);
+}
+
+void CConn::discardStoredCredentials()
+{
+  std::string key = currentCredentialKey();
+  if (!key.empty()) {
+    credentials::remove(key);
+    rejectedCredentialKey = key;
+    if (key == unconfirmedCredentialKey)
+      unconfirmedCredentialKey.clear();
+  }
+  usedStoredCredentials = false;
 }
 
 void CConn::handleOptions(void *data)

@@ -51,6 +51,7 @@
 #include "fltk/layout.h"
 #include "fltk/util.h"
 #include "fltk/Fl_Suggestion_Input.h"
+#include "CConn.h"
 #include "ServerDialog.h"
 #include "OptionsDialog.h"
 #include "vncviewer.h"
@@ -460,6 +461,8 @@ void ServerDialog::onServerHistoryRemove(Fl_Widget*, std::string s, void* data)
   ServerDialog *dialog = (ServerDialog*)data;
   dialog->serverHistory.remove(s);
   dialog->saveServerHistory();
+
+  CConn::removeCredentialsForServer(s.c_str());
 }
 
 std::string ServerDialog::serverHistoryNormalize(const std::string s)

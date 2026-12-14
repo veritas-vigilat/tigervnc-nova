@@ -13,6 +13,8 @@ LicenseFile=@CMAKE_SOURCE_DIR@\LICENCE.TXT
 
 [Files]
 Source: "@CMAKE_BINARY_DIR@\vncviewer\vncviewer.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace; 
+; Libraries a dynamically linked viewer needs, if the build collected any
+Source: "@CMAKE_BINARY_DIR@\runtime\*.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace skipifsourcedoesntexist
 Source: "@CMAKE_SOURCE_DIR@\README.rst"; DestDir: "{app}"; Flags: ignoreversion
 Source: "@CMAKE_SOURCE_DIR@\LICENCE.TXT"; DestDir: "{app}"; Flags: ignoreversion
 

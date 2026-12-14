@@ -186,6 +186,15 @@ jobs:
       - name: Build
         working-directory: build
         run: make
+      - name: Collect runtime libraries
+        working-directory: build
+        run: |
+          # This build links dynamically, so the viewer needs these to start
+          mkdir -p runtime
+          ldd vncviewer/vncviewer.exe | awk '$3 ~ /^\/ucrt64\// { print $3 }' | \
+            sort -u | xargs -I '{}' cp '{}' runtime/
+          ls -l runtime
+          test -f runtime/libfltk.dll
       - name: Install
         working-directory: build
         env:
@@ -195,6 +204,15 @@ jobs:
         with:
           name: Windows
           path: build/release/tigervnc*.exe
+      - name: Portable viewer
+        working-directory: build
+        run: |
+          mkdir -p portable
+          cp vncviewer/vncviewer.exe runtime/*.dll portable/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Windows (portable viewer)
+          path: build/portable/
       - name: Test
         continue-on-error: true
         working-directory: build

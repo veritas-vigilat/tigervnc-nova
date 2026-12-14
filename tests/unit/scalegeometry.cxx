@@ -950,6 +950,198 @@ TEST(ScaleGeometry, rgbaLarge1024NoOverflow)
   EXPECT_TRUE(same);
 }
 
+static void expectRect(const core::Rect& r,
+                       int left, int top, int right, int bottom)
+{
+  EXPECT_EQ(r.tl.x, left);
+  EXPECT_EQ(r.tl.y, top);
+  EXPECT_EQ(r.br.x, right);
+  EXPECT_EQ(r.br.y, bottom);
+}
+
+TEST(ScaleGeometry, selectAreaAllAndEmpty)
+{
+  const core::Point fb(3840, 1080);
+  const core::Rect screens[] = {
+    {0, 0, 1920, 1080},
+    {1920, 0, 3840, 1080},
+  };
+
+  expectRect(scaling::selectArea("all", fb, screens, 2), 0, 0, 3840, 1080);
+  expectRect(scaling::selectArea("ALL", fb, screens, 2), 0, 0, 3840, 1080);
+  expectRect(scaling::selectArea("All", fb, screens, 2), 0, 0, 3840, 1080);
+  expectRect(scaling::selectArea("  all  ", fb, screens, 2), 0, 0, 3840, 1080);
+  expectRect(scaling::selectArea("\tAlL\r\n", fb, screens, 2), 0, 0, 3840, 1080);
+  expectRect(scaling::selectArea("all", fb, nullptr, 0), 0, 0, 3840, 1080);
+
+  // Null, empty, or whitespace-only falls back to all
+  expectRect(scaling::selectArea(nullptr, fb, screens, 2), 0, 0, 3840, 1080);
+  expectRect(scaling::selectArea("", fb, screens, 2), 0, 0, 3840, 1080);
+  expectRect(scaling::selectArea("   \t\n ", fb, screens, 2), 0, 0, 3840, 1080);
+
+  // Zero or negative framebuffer gives empty rect
+  EXPECT_TRUE(scaling::selectArea("all", {0, 1080}, screens, 2).is_empty());
+  EXPECT_TRUE(scaling::selectArea("all", {1920, 0}, screens, 2).is_empty());
+  EXPECT_TRUE(scaling::selectArea("1", {-100, 1080}, screens, 2).is_empty());
+}
+
+TEST(ScaleGeometry, selectAreaPrimary)
+{
+  const core::Point fb(3840, 1080);
+
+  // Screen at origin (0, 0) is chosen even when it is not screens[0]
+  const core::Rect secondAtOrigin[] = {
+    {1920, 0, 3840, 1080},
+    {0, 0, 1920, 1080},
+  };
+  expectRect(scaling::selectArea("primary", fb, secondAtOrigin, 2),
+             0, 0, 1920, 1080);
+  expectRect(scaling::selectArea("PRIMARY", fb, secondAtOrigin, 2),
+             0, 0, 1920, 1080);
+  expectRect(scaling::selectArea("  Primary\t", fb, secondAtOrigin, 2),
+             0, 0, 1920, 1080);
+
+  // When no screen starts at (0, 0), falls back to screens[0]
+  const core::Rect noneAtOrigin[] = {
+    {100, 50, 1920, 1080},
+    {1920, 0, 3840, 1080},
+  };
+  expectRect(scaling::selectArea("primary", fb, noneAtOrigin, 2),
+             100, 50, 1920, 1080);
+
+  // No screens available falls back to all
+  expectRect(scaling::selectArea("primary", fb, secondAtOrigin, 0),
+             0, 0, 3840, 1080);
+  expectRect(scaling::selectArea("primary", fb, nullptr, 0),
+             0, 0, 3840, 1080);
+  expectRect(scaling::selectArea("primary", fb, nullptr, 2),
+             0, 0, 3840, 1080);
+}
+
+TEST(ScaleGeometry, selectAreaIndex)
+{
+  const core::Point fb(5760, 1080);
+  const core::Rect screens[] = {
+    {0, 0, 1920, 1080},
+    {1920, 0, 3840, 1080},
+    {3840, 0, 5760, 1080},
+  };
+
+  expectRect(scaling::selectArea("1", fb, screens, 3), 0, 0, 1920, 1080);
+  expectRect(scaling::selectArea("2", fb, screens, 3), 1920, 0, 3840, 1080);
+  expectRect(scaling::selectArea("3", fb, screens, 3), 3840, 0, 5760, 1080);
+  expectRect(scaling::selectArea("  2  ", fb, screens, 3), 1920, 0, 3840, 1080);
+
+  // Out of range, zero, negative, or no screens falls back to all
+  expectRect(scaling::selectArea("2", fb, screens, 1), 0, 0, 5760, 1080);
+  expectRect(scaling::selectArea("4", fb, screens, 3), 0, 0, 5760, 1080);
+  expectRect(scaling::selectArea("0", fb, screens, 3), 0, 0, 5760, 1080);
+  expectRect(scaling::selectArea("-1", fb, screens, 3), 0, 0, 5760, 1080);
+  expectRect(scaling::selectArea("1", fb, screens, 0), 0, 0, 5760, 1080);
+  expectRect(scaling::selectArea("1", fb, nullptr, 0), 0, 0, 5760, 1080);
+  expectRect(scaling::selectArea("1", fb, nullptr, 2), 0, 0, 5760, 1080);
+  expectRect(scaling::selectArea("65536", fb, screens, 3), 0, 0, 5760, 1080);
+  expectRect(scaling::selectArea("99999999999", fb, screens, 3), 0, 0, 5760, 1080);
+}
+
+TEST(ScaleGeometry, selectAreaGeometry)
+{
+  const core::Point fb(3840, 2160);
+
+  expectRect(scaling::selectArea("1920x1080+0+0", fb, nullptr, 0),
+             0, 0, 1920, 1080);
+  expectRect(scaling::selectArea("1920x1080+1920+0", fb, nullptr, 0),
+             1920, 0, 3840, 1080);
+  expectRect(scaling::selectArea("800X600+100+200", fb, nullptr, 0),
+             100, 200, 900, 800);
+  expectRect(scaling::selectArea("  640x480+10+20\t", fb, nullptr, 0),
+             10, 20, 650, 500);
+  expectRect(scaling::selectArea("1x1+3839+2159", fb, nullptr, 0),
+             3839, 2159, 3840, 2160);
+
+  // Maximum accepted value (65535) does not overflow and clips cleanly
+  expectRect(scaling::selectArea("65535x65535+0+0", fb, nullptr, 0),
+             0, 0, 3840, 2160);
+  expectRect(scaling::selectArea("65535x65535+65535+65535", fb, nullptr, 0),
+             0, 0, 3840, 2160);
+}
+
+TEST(ScaleGeometry, selectAreaClippingAndEmptyFallback)
+{
+  const core::Point fb(2500, 1000);
+
+  // Geometry partially outside framebuffer is clipped
+  expectRect(scaling::selectArea("2000x1200+1000+500", fb, nullptr, 0),
+             1000, 500, 2500, 1000);
+
+  // Geometry completely outside framebuffer or zero-sized falls back to all
+  expectRect(scaling::selectArea("100x100+2500+0", fb, nullptr, 0),
+             0, 0, 2500, 1000);
+  expectRect(scaling::selectArea("100x100+0+1000", fb, nullptr, 0),
+             0, 0, 2500, 1000);
+  expectRect(scaling::selectArea("0x100+0+0", fb, nullptr, 0),
+             0, 0, 2500, 1000);
+  expectRect(scaling::selectArea("100x0+0+0", fb, nullptr, 0),
+             0, 0, 2500, 1000);
+
+  // Screen layout rects are also intersected with the framebuffer
+  const core::Rect screens[] = {
+    {-100, -50, 1000, 1200},
+    {3000, 0, 4000, 1000},
+  };
+  expectRect(scaling::selectArea("1", fb, screens, 2), 0, 0, 1000, 1000);
+  expectRect(scaling::selectArea("2", fb, screens, 2), 0, 0, 2500, 1000);
+
+  // Primary screen whose intersection with fb is empty falls back to all
+  const core::Rect emptyPrimary[] = {
+    {0, 0, 0, 0},
+    {100, 100, 500, 500},
+  };
+  expectRect(scaling::selectArea("primary", fb, emptyPrimary, 2),
+             0, 0, 2500, 1000);
+}
+
+TEST(ScaleGeometry, selectAreaBadSyntax)
+{
+  const core::Point fb(3840, 1080);
+  const core::Rect screens[] = {
+    {0, 0, 1920, 1080},
+    {1920, 0, 3840, 1080},
+  };
+
+  const char* badInputs[] = {
+    "1920x",
+    "x1080+0+0",
+    "-1",
+    "0",
+    "+1",
+    "99999999999x1+0+0",
+    "1x99999999999+0+0",
+    "1x1+99999999999+0",
+    "1x1+0+99999999999",
+    "65536x100+0+0",
+    "100x65536+0+0",
+    "100x100+65536+0",
+    "100x100+0+65536",
+    "1920x1080+0",
+    "1920x1080+0+",
+    "1920x1080",
+    "1920x1080-0+0",
+    "1920x1080+0-0",
+    "1920x1080+0+0junk",
+    "1920x1080+0+0 extra",
+    "1920 x 1080+0+0",
+    "1junk",
+    "1 2",
+    "all extra",
+    "primary2",
+    "unknown",
+  };
+
+  for (const char* bad : badInputs)
+    expectRect(scaling::selectArea(bad, fb, screens, 2), 0, 0, 3840, 1080);
+}
+
 int main(int argc, char** argv)
 {
   testing::InitGoogleTest(&argc, argv);

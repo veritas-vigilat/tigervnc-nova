@@ -189,12 +189,18 @@ jobs:
       - name: Collect runtime libraries
         working-directory: build
         run: |
-          # This build links dynamically, so the viewer needs these to start
-          mkdir -p runtime
+          # This build links dynamically, so the programs need these to start
+          mkdir -p runtime runtime-winvnc
           ldd vncviewer/vncviewer.exe | awk '$3 ~ /^\/ucrt64\// { print $3 }' | \
             sort -u | xargs -I '{}' cp '{}' runtime/
           ls -l runtime
           test -f runtime/libfltk.dll
+          for f in win/winvnc/winvnc4.exe win/wm_hooks/wm_hooks.dll \
+                   win/vncconfig/vncconfig.exe; do
+            ldd "$f" | awk '$3 ~ /^\/ucrt64\// { print $3 }'
+          done | sort -u | xargs -I '{}' cp '{}' runtime-winvnc/
+          ls -l runtime-winvnc
+          test -f runtime-winvnc/libstdc++-6.dll
       - name: Install
         working-directory: build
         env:
